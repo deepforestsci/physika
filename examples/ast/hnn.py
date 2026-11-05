@@ -410,7 +410,11 @@ EXPECTED = {'functions': {'hamiltonian': {'params': [('x',
                 ('array',
                  [('array', [('neg', ('num', 0.7))]),
                   ('array', [('num', 0.7)])])]),
+<<<<<<< HEAD
               86),
+=======
+              64),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('decl',
               'y',
               ('tensor', [(8, 'invariant'), (2, 'invariant')]),
@@ -423,31 +427,52 @@ EXPECTED = {'functions': {'hamiltonian': {'params': [('x',
                 ('array', [('neg', ('num', 0.5)), ('num', 0.5)]),
                 ('array', [('neg', ('num', 0.7)), ('neg', ('num', 0.7))]),
                 ('array', [('num', 0.7), ('num', 0.7)])]),
+<<<<<<< HEAD
               97),
+=======
+              75),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('func_def', 'rand_array'),
              ('decl',
               'W1',
               ('tensor', [(16, 'invariant'), (2, 'invariant')]),
               ('call', 'rand_array', [('num', 16), ('num', 2), ('num', 0.05)]),
+<<<<<<< HEAD
               116),
+=======
+              94),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('decl',
               'b1',
               ('tensor', [(16, 'invariant'), (1, 'invariant')]),
               ('call', 'rand_array', [('num', 16), ('num', 1), ('num', 0.05)]),
+<<<<<<< HEAD
               117),
+=======
+              95),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('decl',
               'W2',
               ('tensor', [(1, 'invariant'), (16, 'invariant')]),
               ('call', 'rand_array', [('num', 1), ('num', 16), ('num', 0.05)]),
+<<<<<<< HEAD
               118),
              ('decl', 'b2', 'ℝ', ('num', 0.0), 119),
+=======
+              96),
+             ('decl', 'b2', 'ℝ', ('num', 0.0), 97),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('decl',
               'H_net',
               ('struct_type', 'HamiltonianNet'),
               ('call',
                'HamiltonianNet',
                [('var', 'W1'), ('var', 'b1'), ('var', 'W2'), ('var', 'b2')]),
+<<<<<<< HEAD
               122),
+=======
+              100),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('decl',
               'loss_before',
               'ℝ',
@@ -455,10 +480,17 @@ EXPECTED = {'functions': {'hamiltonian': {'params': [('x',
                ('var', 'H_net'),
                'evaluate',
                [('var', 'X'), ('var', 'y')]),
+<<<<<<< HEAD
               128),
              ('expr', ('call', 'print', [('var', 'loss_before')]), 0),
              ('decl', 'epochs', 'ℕ', ('num', 1000), 137),
              ('decl', 'lr', 'ℝ', ('num', 0.01), 138),
+=======
+              106),
+             ('expr', ('call', 'print', [('var', 'loss_before')]), 0),
+             ('decl', 'epochs', 'ℕ', ('num', 1000), 115),
+             ('decl', 'lr', 'ℝ', ('num', 0.01), 116),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('decl',
               'train_loss',
               'ℝ',
@@ -466,7 +498,11 @@ EXPECTED = {'functions': {'hamiltonian': {'params': [('x',
                ('var', 'H_net'),
                'train',
                [('var', 'X'), ('var', 'y'), ('var', 'epochs'), ('var', 'lr')]),
+<<<<<<< HEAD
               139),
+=======
+              117),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('expr', ('call', 'print', [('var', 'train_loss')]), 0),
              ('decl',
               'loss_after',
@@ -475,5 +511,9 @@ EXPECTED = {'functions': {'hamiltonian': {'params': [('x',
                ('var', 'H_net'),
                'evaluate',
                [('var', 'X'), ('var', 'y')]),
+<<<<<<< HEAD
               146),
+=======
+              124),
+>>>>>>> bb9b0013 (update with implicit return code)
              ('expr', ('call', 'print', [('var', 'loss_after')]), 0)]}
