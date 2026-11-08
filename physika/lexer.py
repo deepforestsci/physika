@@ -9,7 +9,7 @@ tokens = ("ID", "NUMBER", "COMPLEX", "TYPE", "STRING", "PLUS", "MINUS",
           "INDENT", "DEDENT", "DEF", "RETURN", "FOR", "IF", "ELSE", "CLASS",
           "LAMBDA", "TANGENT", "IMAGINARY", "SYMBOL", "FUNCTION", "EQUATION",
           "WALRUS", "FROM", "IMPORT", "NABLA", "SOLVE", "WHERE", "SUPERSCRIPT",
-          "MOD")
+          "MOD", "SUMMATION")
 
 reserved = {
     "def": "DEF",
@@ -67,6 +67,7 @@ t_WALRUS = r':='
 t_COLON = r":"
 t_COMMA = r","
 t_NABLA = r"∇"
+t_SUMMATION = r"∑"
 
 
 def t_LAMBDA(t):
