@@ -1420,20 +1420,19 @@ def p_factor_nabla_call(p):
     p[0] = ("call", "grad", args)
 
 
-<<<<<<< HEAD
 def p_factor_summation_call(p):
     """factor      : SUMMATION LPAREN args RPAREN
        func_factor : SUMMATION LPAREN func_args RPAREN"""
     # AST node for ``sum`` function call
     args = p[3]
     p[0] = ("call", "sum", args)
-=======
+
+
 def p_factor_abs(p):
     """factor      : PIPE expr PIPE
        func_factor : PIPE func_expr PIPE"""
     # AST node for ``abs`` function call
     p[0] = ("call", "abs", [p[2]])
->>>>>>> 13bea4a8 (add p_factor_abs for abs function call)
 
 
 def p_factor_call(p):
