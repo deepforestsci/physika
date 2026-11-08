@@ -67,11 +67,8 @@ t_WALRUS = r':='
 t_COLON = r":"
 t_COMMA = r","
 t_NABLA = r"∇"
-<<<<<<< HEAD
 t_SUMMATION = r"∑"
-=======
 t_PIPE = r"\|"
->>>>>>> a56a6495 (feat: add PIPE for vertical line token)
 
 
 def t_LAMBDA(t):
