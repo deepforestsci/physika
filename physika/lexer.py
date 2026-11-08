@@ -9,7 +9,7 @@ tokens = ("ID", "NUMBER", "COMPLEX", "TYPE", "STRING", "PLUS", "MINUS",
           "INDENT", "DEDENT", "DEF", "RETURN", "FOR", "IF", "ELSE", "CLASS",
           "LAMBDA", "TANGENT", "IMAGINARY", "SYMBOL", "FUNCTION", "EQUATION",
           "WALRUS", "FROM", "IMPORT", "NABLA", "SOLVE", "WHERE", "SUPERSCRIPT",
-          "MOD", "SUMMATION")
+          "MOD", "SUMMATION", "PIPE")
 
 reserved = {
     "def": "DEF",
@@ -67,7 +67,11 @@ t_WALRUS = r':='
 t_COLON = r":"
 t_COMMA = r","
 t_NABLA = r"∇"
+<<<<<<< HEAD
 t_SUMMATION = r"∑"
+=======
+t_PIPE = r"\|"
+>>>>>>> a56a6495 (feat: add PIPE for vertical line token)
 
 
 def t_LAMBDA(t):
