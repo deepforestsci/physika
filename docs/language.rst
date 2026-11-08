@@ -1469,6 +1469,9 @@ Physika supports mathematical operator symbols for expressing mathematical opera
    * - ∑
      - U+2211
      - N-ARY SUMMATION
+   * - ``|..|``
+     - U+007C
+     - VERTICAL LINE (used as a pair for absolute value)
 
 
 Import statements
