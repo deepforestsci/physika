@@ -101,3 +101,8 @@ class MathematicalOperators:
                      "diff_class_p: ℝ[3] = obj.grad_p(q)\n")
         class_ns = run_phyk(class_src)
         assert class_ns["diff_class_p"].tolist() == [4, 5, 6]
+
+    def test_abs(self, numeric_ns):
+        # Test for absolute value |..| symbol
+        assert numeric_ns["abs_v"] == 1
+        assert numeric_ns["abs_v_expr"] == 1
