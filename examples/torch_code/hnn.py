@@ -21,11 +21,11 @@ def loss(pred, true, N=None):
         N = int(pred.shape[0])
     return (((pred[int(0)] - true[int(0)]) ** 2.0) + ((pred[int(1)] - true[int(1)]) ** 2.0))
 
-def rand_array(n, μ):
-    return torch.stack([(μ * torch.distributions.Normal(0.0, 1.0).rsample()) for _fi_i in range(int(n)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
-
 def rand_2d_array(n, m, μ):
     return torch.stack([torch.stack([(μ * torch.distributions.Normal(0.0, 1.0).rsample()) for _fi_j in range(int(m)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]]) for _fi_i in range(int(n)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+
+def rand_array(n, m, μ):
+    return torch.stack([torch.stack([(μ * torch.distributions.Normal(0.0, 1.0).rsample().to(DEVICE)) for _fi_j in range(int(m)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]]) for _fi_i in range(int(n)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
 
 # === Classes ===
 class HamiltonianNet(nn.Module):
