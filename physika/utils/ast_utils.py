@@ -771,6 +771,13 @@ def ast_to_torch_expr(node: ASTNode,
                 return f"torch.fft.ifftn({arg_strs[0]}, dim=[{dims}])"
 
             return f"torch.fft.ifftn({arg_strs[0]})"
+        
+        elif func_name == "rfftn":
+            if len(arg_strs) > 1:
+                dims = ", ".join(arg_strs[1:])
+                return f"torch.fft.rfftn({arg_strs[0]}, dim=[{dims}])"
+
+            return f"torch.fft.rfftn({arg_strs[0]})"
 
         elif func_name == "reshape":
             # tensor node
@@ -795,6 +802,15 @@ def ast_to_torch_expr(node: ASTNode,
 
             tensors = ", ".join(arg_strs)
             return f"torch.cat([{tensors}])"
+        
+        elif func_name == "stack_dim":
+            try:
+                dim = int(arg_strs[-1])
+                tensors = ", ".join(arg_strs[:-1])
+                return f"torch.stack([{tensors}], dim={dim})"
+            except (ValueError, IndexError):
+                tensors = ", ".join(arg_strs)
+                return f"torch.stack([{tensors}])"
         
         elif func_name == "complex_zeros":
             shape = args[0]

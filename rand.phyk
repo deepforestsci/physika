@@ -20,3 +20,7 @@ def uniform_3d_array(m: N, n: N, o: N, a: R, b: R): ℝ[m, n, o]:
 
 def uniform_4d_array(m: N, n: N, o: N, p: N, a:ℝ, b: R): ℝ[m, n, o, p]:
     return for i:ℕ(m) → for j:ℕ(n) → for k:N(o) → for s:N(p) → eps ~ 𝒰(a, b)
+
+
+def uniform_5d_array(m: N, n: N, o: N, p: N, q: N, a:ℝ, b: R): ℝ[m, n, o, p, q]:
+    return for i:ℕ(m) → for j:ℕ(n) → for k:N(o) → for s:N(p) → for b:N(q) → eps ~ 𝒰(a, b)

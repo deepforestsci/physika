@@ -1215,6 +1215,7 @@ def expr_cond(node, ctx):
     op, left, right = node
     t1, s = infer_expr(left, ctx.env, ctx.s, ctx.func_env, ctx.class_env,
                        ctx.add_error)
+
     t2, s = infer_expr(right, ctx.env, s, ctx.func_env, ctx.class_env,
                        ctx.add_error)
     if t1 is not None:
