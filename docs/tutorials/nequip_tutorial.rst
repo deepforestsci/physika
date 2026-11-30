@@ -142,8 +142,6 @@ We load the weights of the released model with the ``load_nequip_weights`` funct
 
 
       def load_rmd17(item):
-          # item: 0 nuclear charges, 1/2/3 train positions/energies/forces,
-          # 4/5/6 test positions/energies/forces (random 10,000 / 2,000 subsets of the 100,000 structures)
           import os
           import numpy as np
           data = np.load(os.environ["RMD17_NPZ"])  # path to rmd17_ethanol.npz
@@ -155,11 +153,11 @@ We load the weights of the released model with the ``load_nequip_weights`` funct
           index = train if item <= 3 else test
           kcal_to_ev = 0.04336410
           if item in (1, 4):
-              out = data["coords"][index].reshape(-1, 3)  # atoms of all structures stacked
+              out = data["coords"][index].reshape(-1, 3)  
           elif item in (2, 5):
-              out = (data["energies"][index] - data["energies"][train].mean()) * kcal_to_ev
+              out = (data["energies"][index] - data["energies"][train].mean()) 
           else:
-              out = data["forces"][index].reshape(-1, 3) * kcal_to_ev
+              out = data["forces"][index].reshape(-1, 3) 
           return torch.tensor(out, dtype=dtype)
 
 To keep training simple, ``load_rmd17`` subtracts the mean energy of the training structures before converting to eV, so the energies we use are relative to this mean.
