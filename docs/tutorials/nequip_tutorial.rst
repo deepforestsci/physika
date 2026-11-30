@@ -155,9 +155,9 @@ We load the weights of the released model with the ``load_nequip_weights`` funct
           if item in (1, 4):
               out = data["coords"][index].reshape(-1, 3)  
           elif item in (2, 5):
-              out = (data["energies"][index] - data["energies"][train].mean()) 
+              out = (data["energies"][index] - data["energies"][train].mean()) * kcal_to_ev
           else:
-              out = data["forces"][index].reshape(-1, 3) 
+              out = data["forces"][index].reshape(-1, 3) * kcal_to_ev
           return torch.tensor(out, dtype=dtype)
 
 To keep training simple, ``load_rmd17`` subtracts the mean energy of the training structures before converting to eV, so the energies we use are relative to this mean.
