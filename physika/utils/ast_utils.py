@@ -732,7 +732,7 @@ def ast_to_torch_expr(node: ASTNode,
             "cos": "torch.cos",
             "sqrt": "torch.sqrt",
             "abs": "torch.abs",
-            "sum": "torch.sum",
+            #"sum": "torch.sum",
             "mean": "torch.mean",
             "real": "torch.real",
             "matrix_exp": "torch.matrix_exp",
@@ -760,6 +760,13 @@ def ast_to_torch_expr(node: ASTNode,
         if func_name in torch_funcs:
             return f"{torch_funcs[func_name]}({arg} if isinstance({arg}, torch.Tensor) else torch.tensor(float({arg})))"  # noqa: E501
 
+        elif func_name == "sum":
+            x = arg_strs[0]
+            if len(arg_strs) == 1:
+                return f"torch.sum({x})"
+            dim = arg_strs[1]
+            return f"torch.sum({x}, dim={dim})"
+
         elif func_name == "zeros":
             # Shape args must be ints
             return (f"torch.zeros("
@@ -780,12 +787,9 @@ def ast_to_torch_expr(node: ASTNode,
             return f"torch.fft.rfftn({arg_strs[0]})"
 
         elif func_name == "reshape":
-            # tensor node
             x = arg_strs[0]
-            # dim node
-            dim = arg_strs[1]
-            return (f"torch.reshape({x}, "
-                    f"({dim},) if isinstance({dim}, int) else {dim})")
+            dims = ", ".join(arg_strs[1:])
+            return f"torch.reshape({x}, ({dims}))"
 
         elif func_name in multi_arg_funcs:
             return f"{multi_arg_funcs[func_name]}({', '.join(arg_strs)})"

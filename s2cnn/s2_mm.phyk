@@ -16,14 +16,14 @@ def s2_mm(x: ℝ[b*b, B, I, 2], y: ℝ[b*b, I, O, 2]): ℝ[n_out, B, O, 2]:
         out_stop = out_start + L*L
         Fx = view(x[start:stop], L*B, I, 2)
         Fy = y[start:stop]
-        xr = view(Fx[:, :, 0], L, B, I)
-        xi = view(Fx[:, :, 1], L, B, I)
+        xr = reshape(Fx[:, :, 0], L, B, I)
+        xi = reshape(Fx[:, :, 1], L, B, I)
         yr = Fy[:, :, :, 0]
         yi = Fy[:, :, :, 1]
         zr = einsum("mbi,nio->mnbo", xr, yr) + einsum("mbi,nio->mnbo", xi, yi)
         zi = einsum("mbi,nio->mnbo", xi, yr) - einsum("mbi,nio->mnbo", xr, yi)
-        output[out_start:out_stop, :, :, 0] = view(zr, L*L, B, O)
-        output[out_start:out_stop, :, :, 1] = view(zi, L*L, B, O)
+        output[out_start:out_stop, :, :, 0] = reshape(zr, L*L, B, O)
+        output[out_start:out_stop, :, :, 1] = reshape(zi, L*L, B, O)
         start += L
         out_start += L*L
     return output

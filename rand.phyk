@@ -14,6 +14,8 @@ def rand_2d_array(n:N, m:N, μ:ℝ): ℝ[n, m]:
 def rand_array(n: N, μ:ℝ): R[n]:
     return for i:ℕ(n) → μ * eps ~ 𝒩(0.0, 1.0)
 
+
+
 def uniform_3d_array(m: N, n: N, o: N, a: R, b: R): ℝ[m, n, o]:
     return for i:ℕ(m) → for j:ℕ(n) → for k:ℕ(o) → eps ~ 𝒰(a, b)
 

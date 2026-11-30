@@ -5,7 +5,7 @@ from s2cnn.s2_mm import s2_mm
 from s2cnn.s2_fft import s2_fft
 from s2cnn.so3_fft import so3_rifft
 
-from rand import uniform_4d_array, rand_3d_array, uniform_5d_array
+from rand import uniform_4d_array, rand_3d_array, uniform_5d_array, rand_2d_array, uniform_3d_array
 from s2cnn.S3 import quadrature_weights
 
 from s2cnn.so3_fft import so3_rfft
@@ -16,82 +16,88 @@ from s2cnn.so3_mm import so3_mm
 from s2cnn.s2_conv import S2Convolution
 from s2cnn.so3_conv import SO3Convolution
 
+from s2cnn.so3_integrate import so3_integrate
+from s2cnn.s2_grid import s2_near_identity_grid
+from s2cnn.so3_grid import so3_near_identity_grid
 
-# ---------------------------------------------
-# Testing  S2Convolution class
-# ---------------------------------------------
-
-
-B = 1
-I = 2
-O = 3
-b_in = 2
-b_out = 2
+from s2cnn.linear import Linear
+from s2cnn.activation import relu4d, relu5d
 
 
 
-grid: ℝ[5, 2] = [
-    [0.1, 0.2],
-    [0.3, 0.4],
-    [0.5, 0.6],
-    [0.7, 0.8],
-    [0.9, 1.0]
-]
 
 
-m, n = size(grid)
-kernel = rand_3d_array(I, O, m, 0.1)
+class S2Convnet:
+    conv1: S2Convolution
+    conv2: SO3Convolution
+    out_layer: Linear
+    def λ(x: ℝ[B,1,60,60]) → ℝ[B,10]:
+        x = conv1(x)
+        x = relu5d(x)
+        x = conv2(x)
+        x = relu5d(x)
+        x = so3_integrate(x)
+        x = out_layer(x)
+        return x
 
 
-scaling: R = 1.0 / sqrt(m * I * b_out**4 / b_in**2)
-bias: ℝ[1, O, 1, 1, 1] = zeros(1, O, 1, 1, 1)
-
-x: ℝ[B, I, 2*b_in, 2*b_in] = uniform_4d_array(B, I, 2*b_in, 2*b_in, -1, 1)
 
 
-obj: S2Convolution = S2Convolution(I, O, b_in, b_out, grid, kernel, scaling, bias)
-#obj(x)
 
 
-# ---------------------------------------------
+b_in: N = 30
+b_l1: N = 10
+b_l2: N = 6
 
+f1: N = 20
+f2: N = 40
+f_output: N = 10
 
-# ---------------------------------------------
-# Testing SO3Convolution class
-# ---------------------------------------------
+π: R = 3.141592653589793
 
-
-B = 1
-I = 2
-O = 3
-b_in = 2
-b_out = 2
-
-grid: ℝ[5, 3] = [
-    [0.1, 0.2, 0.3],
-    [0.3, 0.4, 0.5],
-    [0.5, 0.6, 0.7],
-    [0.7, 0.8, 0.9],
-    [0.9, 1.0, 1.1]
-]
-
-m, n = size(grid)
-
-kernel = rand_3d_array(I, O, m, 0.1)
-
-scaling: R = 1.0 / sqrt(m * I * b_out**3 / b_in**3)
-
-bias: ℝ[1, O, 1, 1, 1] = zeros(1, O, 1, 1, 1)
-
-x: ℝ[B, I, 2*b_in, 2*b_in, 2*b_in] = uniform_5d_array(
-    B, I, 2*b_in, 2*b_in, 2*b_in, -1, 1
+grid_s2 = s2_near_identity_grid(π / 8, 8, 3)
+grid_so3 = so3_near_identity_grid(
+    π / 8,
+    2.0 * π,
+    8, 3, 8
 )
 
-obj: SO3Convolution = SO3Convolution(
-    I, O, b_in, b_out, grid, kernel, scaling, bias
+m1: N = 8 * 3
+m2: N = 8 * 3 * 8
+
+kernel1: ℝ[1,f1,m1] = uniform_3d_array(1, f1, m1, -1.0, 1.0)
+bias1: ℝ[1,f1,1,1,1] = zeros(1,f1,1,1,1)
+
+scaling1: R = 1.0 / sqrt(
+    m1 * 1 * (b_l1 ** 4) / (b_in ** 2)
 )
 
-y = obj(x)
+kernel2: ℝ[f1,f2,m2] = uniform_3d_array(f1, f2, m2, -1.0, 1.0)
+bias2: ℝ[1,f2,1,1,1] = zeros(1,f2,1,1,1)
 
-obj_so3: SO3Convolution = SO3Convolution(I, O, b_in, b_out, grid, kernel, scaling, bias)
-#obj_so3(x)
+scaling2: R = 1.0 / sqrt(
+    m2 * f1 * (b_l2 ** 3) / (b_l1 ** 3)
+)
+
+conv1 = S2Convolution(
+    1, f1, b_in, b_l1,
+    grid_s2, kernel1, scaling1, bias1
+)
+
+conv2 = SO3Convolution(
+    f1, f2, b_l1, b_l2,
+    grid_so3, kernel2, scaling2, bias2
+)
+
+weight: ℝ[40,10] = rand_2d_array(40, 10, 0.1)
+bias: ℝ[1,10] = zeros(1,10)
+
+out_layer = Linear(weight, bias)
+model = S2Convnet(conv1, conv2, out_layer)
+
+
+x: ℝ[1,1,60,60] = uniform_4d_array(
+    1, 1, 60, 60, 0.0, 1.0
+)
+y = model(x)
+print(size(y))
