@@ -32,6 +32,9 @@ class SO3Convolution:
         z: ℝ[nspec, B, nfeature_out, 2] = so3_mm(x, y)
         z = so3_rifft(z, 0, b_out)
         return z + bias
+    def update_params(lr: R, kernel_gd: ℝ[nfeature_in,nfeature_out,m], bias_gd: ℝ[1,nfeature_out,1,1,1]):
+        this.kernel = this.kernel - lr * kernel_gd
+        this.bias = this.bias - lr * bias_gd
 
 
 

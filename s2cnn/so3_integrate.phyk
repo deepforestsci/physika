@@ -5,13 +5,9 @@ def so3_integrate(x: ℝ[B,O,2*b,2*b,2*b]): ℝ[B,O]:
     b: N = W / 2
     x = sum(x, 4)
     x = sum(x, 3)
-    print(x)
     w = quadrature_weights(b)
-    print(size(x))
     x = view(x, B*O, 2*b)
-    print(size(x))
     x = x @ view(w, 2*b, 1)
-    print(size(x))
     return view(x, B, O)
 
 

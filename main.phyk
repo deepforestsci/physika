@@ -23,9 +23,22 @@ from s2cnn.so3_grid import so3_near_identity_grid
 from s2cnn.linear import Linear
 from s2cnn.activation import relu4d, relu5d
 
+def softmax(x: ℝ[1, 10]): ℝ[1, 10]:
+    x_max = max(x[0])
+    e = exp(x - x_max)
+    s = sum(e[0])
+    return e / s
 
+def ccross_entropy(probs: ℝ[1, M], label: ℝ): R:
+    l = -log(probs[0, label])
+    return l
 
-
+def cross_entropy(logits: ℝ[1, 10], label: ℝ): R:
+    m = max(logits[0])
+    e = exp(logits - m)
+    s = sum(e[0])
+    l = -logits[0, label] + m + log(s)
+    return l
 
 class S2Convnet:
     conv1: S2Convolution
@@ -39,10 +52,21 @@ class S2Convnet:
         x = so3_integrate(x)
         x = out_layer(x)
         return x
-
-
-
-
+    def train(x: ℝ[1, 1, 28, 28], y: ℝ, lr: R, epochs: N): R:
+        loss: R = 0.0
+        for i:N(epochs):
+            fwd = this(x)
+            loss = cross_entropy(fwd, y)
+            print(loss)
+            gd = ∇(loss, this.learnable_params)
+            print(gd[9])
+            this.update_params(lr, gd)
+            print(this.out_layer.weight[1])
+        return loss
+    def update_params(lr: R, gd: list):
+        this.conv1.update_params(lr, gd[1], gd[3])
+        this.conv2.update_params(lr, gd[5], gd[7])
+        this.out_layer.update_params(lr, gd[8], gd[9])
 
 
 b_in: N = 30
@@ -96,8 +120,33 @@ out_layer = Linear(weight, bias)
 model = S2Convnet(conv1, conv2, out_layer)
 
 
-x: ℝ[1,1,60,60] = uniform_4d_array(
-    1, 1, 60, 60, 0.0, 1.0
+x: ℝ[1,1,28,28] = uniform_4d_array(
+    1, 1, 28, 28, 0.0, 1.0
 )
-y = model(x)
-print(size(y))
+#y = model(x)
+#print(size(y))
+
+
+
+dataset = create_spherical_mnist(80, 10)
+
+train_data = dataset[0]
+test_data = dataset[1]
+
+train_X: ℝ[N, 1, 28, 28] = train_data[0]
+train_y: ℝ[N] = train_data[1]
+
+test_X: ℝ[M, 1, 28, 28] = test_data[0]
+test_y: ℝ[M] = test_data[1]
+
+
+x: ℝ[1, 1, 28, 28] = unsqueeze(train_X[1], 0)
+y: R= train_y[1]
+
+#output = model(x)
+#print(output)
+#print(size(output)) 
+
+epochs: N = 5
+model.train(x, y, 0.0001, epochs)
+
