@@ -1,0 +1,27 @@
+from s2cnn.S3 import quadrature_weights
+
+def so3_integrate(x: ℝ[B,O,2*b,2*b,2*b]): ℝ[B,O]:
+    B, O, D, H, W = size(x)
+    b: N = W / 2
+    x = sum(x, 4)
+    x = sum(x, 3)
+    w = quadrature_weights(b)
+    x = view(x, B*O, 2*b)
+    x = x @ view(w, 2*b, 1)
+    return view(x, B, O)
+
+
+
+
+
+#B: N = 2
+#O: N = 3
+#b: N = 2
+
+#x = view(
+#    arange(0, B*O*2*b*2*b*2*b) * 1.0,
+#    B, O, 2*b, 2*b, 2*b
+#)
+
+#y = so3_integrate(x)
+#print(y)
