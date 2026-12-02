@@ -8,24 +8,22 @@ from physika.runtime import compute_grad
 
 # === Functions ===
 def one_hot(numbers, table):
-    num_atoms, num_types = len(numbers), len(table)
-    encoding = torch.zeros(int(num_atoms), int(num_types), device=DEVICE)
-    for atom in range(int(0), int(num_atoms)):
-        for species in range(int(0), int(num_types)):
+    encoding = torch.zeros(int(numbers.shape[int(0)]), int(table.shape[int(0)]), device=DEVICE)
+    for atom in range(int(0), int(numbers.shape[int(0)])):
+        for species in range(int(0), int(table.shape[int(0)])):
             if numbers[int(atom)] == table[int(species)]:
                 encoding[int(atom), int(species)] = 1.0
     return encoding
 
 def neighbor_search(positions, cell, cutoff, images):
-    num_atoms = len(positions)
     offset = ((images - 1.0) / 2.0)
-    max_edges = ((((num_atoms * num_atoms) * images) * images) * images)
+    max_edges = ((((positions.shape[int(0)] * positions.shape[int(0)]) * images) * images) * images)
     edges = torch.zeros(int(max_edges), int(5), device=DEVICE)
     shift = torch.zeros(int(3), device=DEVICE)
     distance = 0.0
     edge = 0
-    for center in range(int(0), int(num_atoms)):
-        for neighbor in range(int(0), int(num_atoms)):
+    for center in range(int(0), int(positions.shape[int(0)])):
+        for neighbor in range(int(0), int(positions.shape[int(0)])):
             for i in range(int(0), int(images)):
                 for j in range(int(0), int(images)):
                     for k in range(int(0), int(images)):
@@ -40,9 +38,8 @@ def neighbor_search(positions, cell, cutoff, images):
     return edges[int(0):int(edge)]
 
 def edge_selector(edges, column, num_atoms):
-    num_edges = len(edges)
-    selector = torch.zeros(int(num_edges), int(num_atoms), device=DEVICE)
-    for edge in range(int(0), int(num_edges)):
+    selector = torch.zeros(int(edges.shape[int(0)]), int(num_atoms), device=DEVICE)
+    for edge in range(int(0), int(edges.shape[int(0)])):
         selector[int(edge), int(edges[int(edge), int(column)])] = 1.0
     return selector
 
@@ -88,8 +85,7 @@ def linear_a(h, w):
     return (((h @ w) / torch.sqrt(num_embed if isinstance(num_embed, torch.Tensor) else torch.tensor(float(num_embed)))) / torch.sqrt(avg_num_neighbors if isinstance(avg_num_neighbors, torch.Tensor) else torch.tensor(float(avg_num_neighbors))))
 
 def conv_a(s, center_sel, neighbor_sel, tp_weights, unit):
-    num_atoms = len(s)
-    agg = torch.zeros(int(4), int(num_atoms), int(32), device=DEVICE)
+    agg = torch.zeros(int(4), int(s.shape[int(0)]), int(32), device=DEVICE)
     gathered = (neighbor_sel @ s)
     agg[int(0)] = (torch.transpose(center_sel, 0, 1) @ (gathered * tp_weights[:, int(0):int(32)]))
     for m in range(int(0), int(3)):
@@ -100,9 +96,8 @@ def gate_scalars(agg, w2s):
     return silu(((agg[int(0)] @ w2s[:, int(0):int(128)]) / torch.sqrt(num_embed if isinstance(num_embed, torch.Tensor) else torch.tensor(float(num_embed)))))
 
 def gate_vectors(agg, w2s, w2v):
-    num_atoms = len(agg[int(0)])
     gates = silu(((agg[int(0)] @ w2s[:, int(128):int(192)]) / torch.sqrt(num_embed if isinstance(num_embed, torch.Tensor) else torch.tensor(float(num_embed)))))
-    vec = torch.zeros(int(3), int(num_atoms), int(64), device=DEVICE)
+    vec = torch.zeros(int(3), int(agg.shape[int(1)]), int(64), device=DEVICE)
     for m in range(int(0), int(3)):
         vec[int(m)] = (((agg[int((1 + m))] @ w2v) / torch.sqrt(num_embed if isinstance(num_embed, torch.Tensor) else torch.tensor(float(num_embed)))) * gates)
     return vec
@@ -111,18 +106,16 @@ def linear_b_scalars(f0, w):
     return (((f0 @ w) / torch.sqrt(num_scalars if isinstance(num_scalars, torch.Tensor) else torch.tensor(float(num_scalars)))) / torch.sqrt(avg_num_neighbors if isinstance(avg_num_neighbors, torch.Tensor) else torch.tensor(float(avg_num_neighbors))))
 
 def linear_b_vectors(f1, w):
-    num_atoms = len(f1[int(0)])
-    out = torch.zeros(int(3), int(num_atoms), int(64), device=DEVICE)
+    out = torch.zeros(int(3), int(f1.shape[int(1)]), int(64), device=DEVICE)
     for m in range(int(0), int(3)):
         out[int(m)] = (((f1[int(m)] @ w) / torch.sqrt(num_vectors if isinstance(num_vectors, torch.Tensor) else torch.tensor(float(num_vectors)))) / torch.sqrt(avg_num_neighbors if isinstance(avg_num_neighbors, torch.Tensor) else torch.tensor(float(avg_num_neighbors))))
     return out
 
 def conv_b(s0, s1, center_sel, neighbor_sel, tp_weights, unit):
-    num_atoms, num_edges = len(s0), len(unit)
-    dot = torch.zeros(int(num_edges), int(64), device=DEVICE)
+    dot = torch.zeros(int(unit.shape[int(0)]), int(64), device=DEVICE)
     for m in range(int(0), int(3)):
         dot = (dot + ((neighbor_sel @ s1[int(m)]) * (unit[:, int(m):int((m + 1))] @ ones1x64)))
-    agg = torch.zeros(int(num_atoms), int(192), device=DEVICE)
+    agg = torch.zeros(int(s0.shape[int(0)]), int(192), device=DEVICE)
     agg[:, int(0):int(128)] = (torch.transpose(center_sel, 0, 1) @ ((neighbor_sel @ s0) * tp_weights[:, int(0):int(128)]))
     agg[:, int(128):int(192)] = (torch.transpose(center_sel, 0, 1) @ ((dot / torch.sqrt(3.0 if isinstance(3.0, torch.Tensor) else torch.tensor(float(3.0)))) * tp_weights[:, int(128):int(192)]))
     return agg
@@ -131,8 +124,7 @@ def linear_out(agg, w):
     return ((agg @ w) / torch.sqrt(192.0 if isinstance(192.0, torch.Tensor) else torch.tensor(float(192.0))))
 
 def self_connection(f0, h, w):
-    num_atoms = len(f0)
-    sc = torch.zeros(int(num_atoms), int(128), device=DEVICE)
+    sc = torch.zeros(int(f0.shape[int(0)]), int(128), device=DEVICE)
     for v in range(int(0), int(32)):
         sc = (sc + (((h[:, int(v):int((v + 1))] @ ones1x128) * (f0 @ w[int(v)])) / torch.sqrt(4096.0 if isinstance(4096.0, torch.Tensor) else torch.tensor(float(4096.0)))))
     return sc
@@ -151,14 +143,14 @@ def scale_and_shift(node_energies, node_attrs, scales, shifts):
     return ((node_energies * (node_attrs @ scales)) + (node_attrs @ shifts))
 
 def block_diagonal(single, copies):
-    rows, cols = len(single), len(single[int(0)])
+    rows, cols = single.shape[int(0)], single.shape[int(1)]
     blocks = torch.zeros(int((copies * rows)), int((copies * cols)), device=DEVICE)
     for copy in range(int(0), int(copies)):
         blocks[int((copy * rows)):int(((copy + 1) * rows)), int((copy * cols)):int(((copy + 1) * cols))] = single
     return blocks
 
 def stack_rows(single, copies):
-    rows, cols = len(single), len(single[int(0)])
+    rows, cols = single.shape[int(0)], single.shape[int(1)]
     stacked = torch.zeros(int((copies * rows)), int(cols), device=DEVICE)
     for copy in range(int(0), int(copies)):
         stacked[int((copy * rows)):int(((copy + 1) * rows))] = single
@@ -198,7 +190,6 @@ class NequIP(nn.Module):
         center_sel = torch.as_tensor(center_sel, device=DEVICE).float()
         neighbor_sel = torch.as_tensor(neighbor_sel, device=DEVICE).float()
         pool = torch.as_tensor(pool, device=DEVICE).float()
-        num_atoms = len(positions)
         vectors = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
         lengths = edge_lengths(vectors)
         edge_feats = radial_embedding(lengths)
