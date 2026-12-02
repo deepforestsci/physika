@@ -106,3 +106,31 @@ class MathematicalOperators:
         # Test for absolute value |..| symbol
         assert numeric_ns["abs_v"] == 1
         assert numeric_ns["abs_v_expr"] == 1
+
+        # Test differentiability at program level.
+        src = ("x: ℝ = -3.0\n"
+               "y: ℝ = |x|\n"
+               "diff_x: ℝ = ∇(y, x)\n")
+
+        ns = run_phyk(src)
+        assert ns["diff_x"].item() == -1
+
+        # Test differentiability inside function.
+        func_src = ("def f(x: ℝ): ℝ:\n"
+                    "    return |x|\n"
+                    "a: ℝ = -2.0\n"
+                    "diff_a: ℝ = ∇(f(a), a)\n")
+
+        func_ns = run_phyk(func_src)
+        assert func_ns["diff_a"].item() == -1
+
+        # Test differentiability inside class.
+        class_src = ("class A:\n"
+                     "    x: ℝ\n"
+                     "    def grad_x(): ℝ:\n"
+                     "        return ∇(|this.x|, this.x)\n"
+                     "obj: A = A(-4.0)\n"
+                     "diff_class_x: ℝ = obj.grad_x()\n")
+
+        class_ns = run_phyk(class_src)
+        assert class_ns["diff_class_x"].item() == -1
