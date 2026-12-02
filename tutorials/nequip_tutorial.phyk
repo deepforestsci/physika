@@ -1,0 +1,345 @@
+# NequIP-OAM-S: a pretrained equivariant potential, fine-tuned on molecules
+
+z_table: ℝ[89] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0, 35.0, 36.0, 37.0, 38.0, 39.0, 40.0, 41.0, 42.0, 43.0, 44.0, 45.0, 46.0, 47.0, 48.0, 49.0, 50.0, 51.0, 52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.0, 63.0, 64.0, 65.0, 66.0, 67.0, 68.0, 69.0, 70.0, 71.0, 72.0, 73.0, 74.0, 75.0, 76.0, 77.0, 78.0, 79.0, 80.0, 81.0, 82.0, 83.0, 84.0, 85.0, 86.0, 87.0, 88.0, 89.0]
+r_max: ℝ = 4.5
+
+def one_hot(numbers: ℝ[n], table: ℝ[s]): ℝ[n, s]:
+    encoding: ℝ[n, s] = zeros(numbers.shape[0], table.shape[0])
+    for atom:ℕ(numbers.shape[0]):
+        for species:ℕ(table.shape[0]):
+            if numbers[atom] == table[species]:
+                encoding[atom, species] = 1.0
+    return encoding
+
+def neighbor_search(positions: ℝ[n, 3], cell: ℝ[3, 3], cutoff: ℝ, images: ℕ): ℝ[m, 5]:
+    offset: ℝ = (images - 1.0) / 2.0
+    max_edges: ℕ = positions.shape[0] * positions.shape[0] * images * images * images
+    edges: ℝ[max_edges, 5] = zeros(max_edges, 5)
+    shift: ℝ[3] = zeros(3)
+    distance: ℝ = 0.0
+    edge: ℕ = 0
+    for center:ℕ(positions.shape[0]):
+        for neighbor:ℕ(positions.shape[0]):
+            for i:ℕ(images):
+                for j:ℕ(images):
+                    for k:ℕ(images):
+                        shift = (i - offset) * cell[0] + (j - offset) * cell[1] + (k - offset) * cell[2]
+                        distance = sqrt(sum((positions[neighbor] + shift - positions[center]) ** 2))
+                        if distance > 0.0:
+                            if distance < cutoff:
+                                edges[edge, 0] = center
+                                edges[edge, 1] = neighbor
+                                edges[edge, 2:5] = shift
+                                edge += 1
+    return edges[0:edge]
+
+def edge_selector(edges: ℝ[e, 5], column: ℕ, num_atoms: ℕ): ℝ[e, num_atoms]:
+    selector: ℝ[e, num_atoms] = zeros(edges.shape[0], num_atoms)
+    for edge:ℕ(edges.shape[0]):
+        selector[edge, edges[edge, column]] = 1.0
+    return selector
+
+def edge_vectors(positions: ℝ[n, 3], edge_shifts: ℝ[e, 3], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n]): ℝ[e, 3]:
+    return neighbor_sel @ positions + edge_shifts - center_sel @ positions
+
+ones3: ℝ[3, 1] = exp(zeros(3, 1))
+
+def edge_lengths(vectors: ℝ[e, 3]): ℝ[e, 1]:
+    return sqrt(vectors * vectors @ ones3)
+
+num_embed: ℝ = 32
+w_embed: ℝ[89, 32] = zeros(89, 32)
+
+def node_embedding(node_attrs: ℝ[n, s], w: ℝ[s, 32]): ℝ[n, 32]:
+    return node_attrs @ w
+
+num_bessel: ℝ = 8
+p_env: ℝ = 5.0
+π: ℝ = 3.141592653589793
+
+def polynomial_cutoff(x: ℝ[e, 1]): ℝ[e, 1]:
+    c: ℝ[e, 1] = (x + 1.0 - abs(x - 1.0)) / 2.0
+    return 1.0 - (p_env + 1.0) * (p_env + 2.0) / 2.0 * c ** p_env + p_env * (p_env + 2.0) * c ** (p_env + 1.0) - p_env * (p_env + 1.0) / 2.0 * c ** (p_env + 2.0)
+
+bessel_weights: ℝ[1, 8] = zeros(1, 8)
+ones1x8: ℝ[1, 8] = exp(zeros(1, 8))
+
+def radial_embedding(lengths: ℝ[e, 1]): ℝ[e, 8]:
+    x: ℝ[e, 1] = lengths / r_max
+    y: ℝ[e, 8] = x @ bessel_weights
+    scale: ℝ[e, 8] = x @ ones1x8
+    envelope: ℝ[e, 8] = polynomial_cutoff(x) @ ones1x8
+    return sin(π * y) / (π * scale) * envelope * 2.0 * π / (r_max * r_max)
+
+ones1x3: ℝ[1, 3] = exp(zeros(1, 3))
+
+def Y1(vectors: ℝ[e, 3], lengths: ℝ[e, 1]): ℝ[e, 3]:
+    return sqrt(3.0) * vectors / (lengths @ ones1x3)
+
+avg_num_neighbors: ℝ = 20.0
+num_scalars: ℝ = 128
+num_vectors: ℝ = 64
+radial_hidden: ℝ = 128
+
+silu_norm: ℝ = 1.679176792
+
+def silu(x: ℝ[e, h]): ℝ[e, h]:
+    return silu_norm * x / (1.0 + exp(-x))
+
+w_rad1_a: ℝ[8, 128] = zeros(8, 128)
+w_rad2_a: ℝ[128, 64] = zeros(128, 64)
+w_rad1_b: ℝ[8, 128] = zeros(8, 128)
+w_rad2_b: ℝ[128, 192] = zeros(128, 192)
+
+def radial_mlp_a(edge_feats: ℝ[e, 8], w1: ℝ[8, 128], w2: ℝ[128, 64]): ℝ[e, 64]:
+    hidden: ℝ[e, 128] = edge_feats @ w1 / sqrt(num_bessel)
+    return hidden / (1.0 + exp(-hidden)) @ w2 * sqrt(2.0 / radial_hidden)
+
+def radial_mlp_b(edge_feats: ℝ[e, 8], w1: ℝ[8, 128], w2: ℝ[128, 192]): ℝ[e, 192]:
+    hidden: ℝ[e, 128] = edge_feats @ w1 / sqrt(num_bessel)
+    return hidden / (1.0 + exp(-hidden)) @ w2 * sqrt(2.0 / radial_hidden)
+
+w_lin1_a: ℝ[32, 32] = zeros(32, 32)
+
+def linear_a(h: ℝ[n, 32], w: ℝ[32, 32]): ℝ[n, 32]:
+    return h @ w / sqrt(num_embed) / sqrt(avg_num_neighbors)
+
+ones1x32: ℝ[1, 32] = exp(zeros(1, 32))
+
+def conv_a(s: ℝ[n, 32], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], tp_weights: ℝ[e, 64], unit: ℝ[e, 3]): ℝ[4, n, 32]:
+    agg: ℝ[4, n, 32] = zeros(4, s.shape[0], 32)
+    gathered: ℝ[e, 32] = neighbor_sel @ s
+    agg[0] = center_selᵀ @ (gathered * tp_weights[:, 0:32])
+    for m:ℕ(3):
+        agg[1 + m] = center_selᵀ @ (gathered * tp_weights[:, 32:64] * (unit[:, m:m + 1] @ ones1x32))
+    return agg
+
+w_lin2_s_a: ℝ[32, 192] = zeros(32, 192)
+w_lin2_v_a: ℝ[32, 64] = zeros(32, 64)
+
+def gate_scalars(agg: ℝ[4, n, 32], w2s: ℝ[32, 192]): ℝ[n, 128]:
+    return silu(agg[0] @ w2s[:, 0:128] / sqrt(num_embed))
+
+def gate_vectors(agg: ℝ[4, n, 32], w2s: ℝ[32, 192], w2v: ℝ[32, 64]): ℝ[3, n, 64]:
+    gates: ℝ[n, 64] = silu(agg[0] @ w2s[:, 128:192] / sqrt(num_embed))
+    vec: ℝ[3, n, 64] = zeros(3, agg.shape[1], 64)
+    for m:ℕ(3):
+        vec[m] = agg[1 + m] @ w2v / sqrt(num_embed) * gates
+    return vec
+
+w_lin1_s_b: ℝ[128, 128] = zeros(128, 128)
+w_lin1_v_b: ℝ[64, 64] = zeros(64, 64)
+
+def linear_b_scalars(f0: ℝ[n, 128], w: ℝ[128, 128]): ℝ[n, 128]:
+    return f0 @ w / sqrt(num_scalars) / sqrt(avg_num_neighbors)
+
+def linear_b_vectors(f1: ℝ[3, n, 64], w: ℝ[64, 64]): ℝ[3, n, 64]:
+    out: ℝ[3, n, 64] = zeros(3, f1.shape[1], 64)
+    for m:ℕ(3):
+        out[m] = f1[m] @ w / sqrt(num_vectors) / sqrt(avg_num_neighbors)
+    return out
+
+ones1x64: ℝ[1, 64] = exp(zeros(1, 64))
+
+def conv_b(s0: ℝ[n, 128], s1: ℝ[3, n, 64], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], tp_weights: ℝ[e, 192], unit: ℝ[e, 3]): ℝ[n, 192]:
+    dot: ℝ[e, 64] = zeros(unit.shape[0], 64)
+    for m:ℕ(3):
+        dot = dot + neighbor_sel @ s1[m] * (unit[:, m:m + 1] @ ones1x64)
+    agg: ℝ[n, 192] = zeros(s0.shape[0], 192)
+    agg[:, 0:128] = center_selᵀ @ (neighbor_sel @ s0 * tp_weights[:, 0:128])
+    agg[:, 128:192] = center_selᵀ @ (dot / sqrt(3.0) * tp_weights[:, 128:192])
+    return agg
+
+w_lin2_b: ℝ[192, 128] = zeros(192, 128)
+
+def linear_out(agg: ℝ[n, 192], w: ℝ[192, 128]): ℝ[n, 128]:
+    return agg @ w / sqrt(192.0)
+
+w_sc_b: ℝ[32, 128, 128] = zeros(32, 128, 128)
+
+ones1x128: ℝ[1, 128] = exp(zeros(1, 128))
+
+def self_connection(f0: ℝ[n, 128], h: ℝ[n, 32], w: ℝ[32, 128, 128]): ℝ[n, 128]:
+    sc: ℝ[n, 128] = zeros(f0.shape[0], 128)
+    for v:ℕ(32):
+        sc = sc + (h[:, v:v + 1] @ ones1x128) * (f0 @ w[v]) / sqrt(4096.0)
+    return sc
+
+w_readout: ℝ[128, 1] = zeros(128, 1)
+
+def readout(hidden: ℝ[n, 128], w: ℝ[128, 1]): ℝ[n, 1]:
+    return hidden @ w / sqrt(num_scalars)
+
+z_column: ℝ[89, 1] = zeros(89, 1)
+
+def zbl_pair_energies(z_nodes: ℝ[n, 1], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], lengths: ℝ[e, 1]): ℝ[e, 1]:
+    zi: ℝ[e, 1] = center_sel @ z_nodes
+    zj: ℝ[e, 1] = neighbor_sel @ z_nodes
+    x: ℝ[e, 1] = (zi ** 0.23 + zj ** 0.23) * lengths / 0.4685
+    psi: ℝ[e, 1] = 0.02817 * exp(-0.20162 * x) + 0.28022 * exp(-0.40290 * x) + 0.50986 * exp(-0.94229 * x) + 0.18175 * exp(-3.19980 * x)
+    return 0.5 * 14.399645 * zi * zj / lengths * psi * polynomial_cutoff(lengths / r_max)
+
+shifts: ℝ[89, 1] = zeros(89, 1)
+scales: ℝ[89, 1] = exp(zeros(89, 1))
+
+def scale_and_shift(node_energies: ℝ[n, 1], node_attrs: ℝ[n, s], scales: ℝ[s, 1], shifts: ℝ[s, 1]): ℝ[n, 1]:
+    return node_energies * (node_attrs @ scales) + node_attrs @ shifts
+
+num_train: ℕ = 2
+num_test: ℕ = 2
+batch_size: ℕ = 2
+ethanol_positions: ℝ[9, 3] = [[-0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [2.0, 1.3, 0.1], [-0.4, -1.0, 0.3], [-0.4, 0.5, 0.9], [-0.3, 0.6, -0.9], [1.9, -0.5, 0.9], [1.9, -0.6, -0.8], [2.9, 1.3, 0.1]]
+ethanol_numbers: ℝ[9] = [6.0, 6.0, 8.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+train_positions: ℝ[18, 3] = concat(ethanol_positions, ethanol_positions)
+train_energies: ℝ[2] = zeros(2)
+train_forces: ℝ[18, 3] = zeros(18, 3)
+test_positions: ℝ[18, 3] = concat(ethanol_positions, ethanol_positions)
+test_energies: ℝ[2] = zeros(2)
+test_forces: ℝ[18, 3] = zeros(18, 3)
+molecule_cell: ℝ[3, 3] = zeros(3, 3)
+energy_weight: ℝ = 1.0
+force_weight: ℝ = 1.0
+
+
+def block_diagonal(single: ℝ[e, n], copies: ℕ): ℝ[copies * e, copies * n]:
+    rows, cols = single.shape[0], single.shape[1]
+    blocks: ℝ[copies * e, copies * n] = zeros(copies * rows, copies * cols)
+    for copy:ℕ(copies):
+        blocks[copy * rows:(copy + 1) * rows, copy * cols:(copy + 1) * cols] = single
+    return blocks
+
+def stack_rows(single: ℝ[e, c], copies: ℕ): ℝ[copies * e, c]:
+    rows, cols = single.shape[0], single.shape[1]
+    stacked: ℝ[copies * e, c] = zeros(copies * rows, cols)
+    for copy:ℕ(copies):
+        stacked[copy * rows:(copy + 1) * rows] = single
+    return stacked
+
+def batch_pool(copies: ℕ, num_atoms: ℕ): ℝ[copies, copies * num_atoms]:
+    pool: ℝ[copies, copies * num_atoms] = zeros(copies, copies * num_atoms)
+    for copy:ℕ(copies):
+        pool[copy, copy * num_atoms:(copy + 1) * num_atoms] = 1.0
+    return pool
+
+ethanol_edges: ℝ[m, 5] = neighbor_search(train_positions[0:9], molecule_cell, r_max, 1)
+ethanol_attrs: ℝ[9, 89] = one_hot(ethanol_numbers, z_table)
+ethanol_center_sel: ℝ[m, 9] = edge_selector(ethanol_edges, 0, 9)
+ethanol_neighbor_sel: ℝ[m, 9] = edge_selector(ethanol_edges, 1, 9)
+batch_attrs: ℝ[m, 89] = stack_rows(ethanol_attrs, batch_size)
+batch_shifts: ℝ[m, 3] = stack_rows(ethanol_edges[:, 2:5], batch_size)
+batch_center_sel: ℝ[m, k] = block_diagonal(ethanol_center_sel, batch_size)
+batch_neighbor_sel: ℝ[m, k] = block_diagonal(ethanol_neighbor_sel, batch_size)
+batch_pool_matrix: ℝ[b, m] = batch_pool(batch_size, 9)
+
+class NequIP(w_embed: ℝ[89, 32], w_lin1_a: ℝ[32, 32], w_rad1_a: ℝ[8, 128], w_rad2_a: ℝ[128, 64],
+             w_lin2_s_a: ℝ[32, 192], w_lin2_v_a: ℝ[32, 64], w_lin1_s_b: ℝ[128, 128], w_lin1_v_b: ℝ[64, 64],
+             w_rad1_b: ℝ[8, 128], w_rad2_b: ℝ[128, 192], w_lin2_b: ℝ[192, 128], w_sc_b: ℝ[32, 128, 128],
+             w_readout: ℝ[128, 1], shifts: ℝ[89, 1]):
+    def λ(positions: ℝ[n, 3], node_attrs: ℝ[n, 89], edge_shifts: ℝ[m, 3], center_sel: ℝ[m, n], neighbor_sel: ℝ[m, n], pool: ℝ[b, n]) -> ℝ[b, 1]:
+        vectors = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
+        lengths = edge_lengths(vectors)
+        edge_feats = radial_embedding(lengths)
+        unit = Y1(vectors, lengths)
+        h: ℝ[n, 32] = node_embedding(node_attrs, this.w_embed)
+        s0: ℝ[n, 32] = linear_a(h, this.w_lin1_a)
+        tp_weights_a = radial_mlp_a(edge_feats, this.w_rad1_a, this.w_rad2_a)
+        agg_a: ℝ[4, n, 32] = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
+        f0: ℝ[n, 128] = gate_scalars(agg_a, this.w_lin2_s_a)
+        f1: ℝ[3, n, 64] = gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
+        t0: ℝ[n, 128] = linear_b_scalars(f0, this.w_lin1_s_b)
+        t1: ℝ[3, n, 64] = linear_b_vectors(f1, this.w_lin1_v_b)
+        tp_weights_b = radial_mlp_b(edge_feats, this.w_rad1_b, this.w_rad2_b)
+        agg_b: ℝ[n, 192] = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
+        out: ℝ[n, 128] = linear_out(agg_b, this.w_lin2_b) + self_connection(f0, h, this.w_sc_b)
+        hidden: ℝ[n, 128] = silu(out)
+        node_energies: ℝ[n, 1] = readout(hidden, this.w_readout)
+        atom_energies: ℝ[n, 1] = scale_and_shift(node_energies, node_attrs, scales, this.shifts)
+        pair_energies: ℝ[m, 1] = zbl_pair_energies(node_attrs @ z_column, center_sel, neighbor_sel, lengths)
+        return pool @ (atom_energies + center_selᵀ @ pair_energies)
+    def fit_energy_offset() -> ℝ:
+        total: ℝ = 0.0
+        for batch:ℕ(num_train / batch_size):
+            first: ℕ = batch * batch_size
+            energy: ℝ[batch_size, 1] = this(train_positions[first * 9:(first + batch_size) * 9], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+            total = total + detach(sum(energy[:, 0]) - sum(train_energies[first:first + batch_size]))
+        delta: ℝ = total / (num_train * 9.0)
+        this.shifts = this.shifts - delta
+        return delta
+    def batch_loss(positions: ℝ[n, 3], energies_ref: ℝ[b], forces_ref: ℝ[n, 3]) -> ℝ:
+        energy: ℝ[b, 1] = this(positions, batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+        total: ℝ = sum(energy[:, 0])
+        forces: ℝ[n, 3] = -∇(total, positions)
+        energy_error: ℝ[b] = (energy[:, 0] - energies_ref) / 9.0
+        force_error: ℝ[n, 3] = forces - forces_ref
+        return energy_weight * sum(energy_error * energy_error) / batch_size + force_weight * sum(force_error * force_error) / (27.0 * batch_size)
+    def train(epochs: ℕ, lr: ℝ) -> ℝ:
+        loss: ℝ = 0.0
+        for epoch:ℕ(epochs):
+            for batch:ℕ(num_train / batch_size):
+                first: ℕ = batch * batch_size
+                positions_i = train_positions[first * 9:(first + batch_size) * 9]
+                forces_i = train_forces[first * 9:(first + batch_size) * 9]
+                loss = this.batch_loss(positions_i, train_energies[first:first + batch_size], forces_i)
+                learnable_grads = ∇(loss, this.learnable_params)
+                this.update_params(lr, learnable_grads)
+            print(loss)
+        return loss
+    def update_params(lr: ℝ, learnable_grads: ℝ[m]):
+        this.w_readout = this.w_readout - lr * learnable_grads[12]
+        this.shifts = this.shifts - lr * learnable_grads[13]
+    def energy_mae(unit: ℝ) -> ℝ:
+        total: ℝ = 0.0
+        for batch:ℕ(num_test / batch_size):
+            first: ℕ = batch * batch_size
+            energy: ℝ[batch_size, 1] = this(test_positions[first * 9:(first + batch_size) * 9], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+            total = total + detach(sum(abs(energy[:, 0] - test_energies[first:first + batch_size])))
+        return unit * total / num_test
+    def test_force_error(positions: ℝ[n, 3], forces_ref: ℝ[n, 3]) -> ℝ:
+        energy: ℝ[b, 1] = this(positions, batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+        total: ℝ = sum(energy[:, 0])
+        forces: ℝ[n, 3] = -∇(total, positions)
+        return sum(abs(forces - forces_ref))
+    def force_mae(unit: ℝ) -> ℝ:
+        total: ℝ = 0.0
+        for batch:ℕ(num_test / batch_size):
+            first: ℕ = batch * batch_size
+            positions_i = test_positions[first * 9:(first + batch_size) * 9]
+            forces_i = test_forces[first * 9:(first + batch_size) * 9]
+            error: ℝ = this.test_force_error(positions_i, forces_i)
+            total = total + detach(error)
+        return unit * total / (num_test * 27.0)
+
+crystal_positions: ℝ[2, 3] = [[0.05, -0.03, 0.02], [2.78, 2.84, 2.88]]
+crystal_numbers: ℝ[2] = [11.0, 17.0]
+crystal_cell: ℝ[3, 3] = [[0.0, 2.82, 2.82], [2.82, 0.0, 2.82], [2.82, 2.82, 0.0]]
+crystal_edges: ℝ[m, 5] = neighbor_search(crystal_positions, crystal_cell, r_max, 5)
+crystal_attrs: ℝ[2, 89] = one_hot(crystal_numbers, z_table)
+crystal_center_sel: ℝ[m, 2] = edge_selector(crystal_edges, 0, 2)
+crystal_neighbor_sel: ℝ[m, 2] = edge_selector(crystal_edges, 1, 2)
+crystal_pool: ℝ[1, 2] = [[1.0, 1.0]]
+reference_energy: ℝ = -6.762415564745214
+reference_forces: ℝ[2, 3] = [[-0.13572571046112764, 0.0727003602951267, 0.057816490588266586], [0.1357257104611276, -0.07270036029512673, -0.0578164905882666]]
+
+model: NequIP = NequIP(w_embed, w_lin1_a, w_rad1_a, w_rad2_a, w_lin2_s_a, w_lin2_v_a, w_lin1_s_b, w_lin1_v_b, w_rad1_b, w_rad2_b, w_lin2_b, w_sc_b, w_readout, shifts)
+crystal_energies: ℝ[1, 1] = model(crystal_positions, crystal_attrs, crystal_edges[:, 2:5], crystal_center_sel, crystal_neighbor_sel, crystal_pool)
+crystal_energy: ℝ = crystal_energies[0, 0]
+crystal_forces: ℝ[2, 3] = -∇(crystal_energy, crystal_positions)
+print(crystal_energy)
+print(reference_energy)
+print(crystal_forces)
+print(reference_forces)
+
+mae_before_e: ℝ = model.energy_mae(1000.0)
+mae_before_f: ℝ = model.force_mae(1000.0)
+print(mae_before_e)
+print(mae_before_f)
+delta: ℝ = model.fit_energy_offset()
+print(delta)
+print(model.energy_mae(1000.0))
+print(model.force_mae(1000.0))
+lr: ℝ = 0.001
+epochs: ℕ = 1
+final_loss: ℝ = model.train(epochs, lr)
+print(final_loss)
+print(model.energy_mae(1000.0))
+print(model.force_mae(1000.0))
