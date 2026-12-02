@@ -6,6 +6,10 @@ from physika.runtime import DEVICE
 from physika.runtime import print
 
 # === Functions ===
+def arange(start, end):
+    arr = torch.stack([i for _fi_i in range(int(start), int(end)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+    return arr
+
 def outer_product(u, v):
     results = torch.stack([torch.stack([(u[int(i)] * v[int(j)]) for j in range(v.shape[0])]) for i in range(u.shape[0])])
     return results
@@ -186,6 +190,10 @@ add = torch.stack([torch.stack([(i + j) for _fi_j in range(int(4)) for j in [tor
 print(add)
 t = torch.stack([torch.stack([torch.stack([((i + j) + k) for _fi_k in range(int(4)) for k in [torch.tensor(float(_fi_k), device=DEVICE)]]) for _fi_j in range(int(3)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]]) for _fi_i in range(int(2)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
 print(t)
+start = 0
+end = 4
+arange_arr = arange(start, end)
+print(print(arange_arr))
 arr = torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0], device=DEVICE)
 doubled = torch.stack([(arr[int(i)] * 2.0) for _fi_i in range(int(len(arr))) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
 print(doubled)
