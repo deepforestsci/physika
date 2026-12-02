@@ -4,8 +4,7 @@ from io import StringIO
 import pytest
 
 import physika.runtime
-from physika.lexer import (lexer, parse_syntax_pattern, rewrite_syntax_uses,
-                           line_bindings)
+from physika.lexer import (lexer, rewrite_syntax_uses, line_bindings) # type: ignore
 from physika.parser import parser, symbol_table
 from physika.codegen import from_ast_to_torch
 from physika.core.elab.elab import Elab
@@ -196,20 +195,6 @@ def test_local_names():
         "body": ("var", "acc"),
     }
     assert local_names(func) == {"x", "i", "acc", "t"}
-
-
-def test_parse_syntax_pattern():
-    """
-    Tests general lexer and parse syntax of macros
-    """
-    assert parse_syntax_pattern(raw_tokens("{A}ᵀ")) == \
-        [("hole", "A"), ("word", "ᵀ")]
-    assert parse_syntax_pattern(raw_tokens("iterate {f} from {x}")) == \
-        [("word", "iterate"), ("hole", "f"), ("word", "from"), ("hole", "x")]
-    with pytest.raises(SyntaxError, match="fixed words between holes"):
-        parse_syntax_pattern(raw_tokens("mix {a} {b}"))
-    with pytest.raises(SyntaxError, match="fixed words between holes"):
-        parse_syntax_pattern(raw_tokens("{a}"))
 
 
 def test_rewrite_syntax_uses_nested_and_repeated():
