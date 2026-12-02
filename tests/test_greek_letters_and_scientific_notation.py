@@ -1,5 +1,5 @@
 import pytest
-from tests.conftest import exec_phyk
+from tests.conftest import exec_phyk, run_phyk
 import torch
 
 
@@ -63,6 +63,41 @@ class MathematicalOperators:
     """Tests for mathematical operator symbols."""
 
     def test_summation(self, numeric_ns):
-        # Test for summation ∑ symbol
+        # Test for summation ∑ symbol.
         assert numeric_ns["sum_p"] == 6
         assert numeric_ns["dot_p_q"] == 32
+
+        # Test differentiability simple program.
+        src = ("p: ℝ[3] = [1.0, 2.0, 3.0]\n"
+               "q: ℝ[3] = [4.0, 5.0, 6.0]\n"
+               "\n"
+               "dot_p_q: ℝ = ∑(for i:ℕ(3) → p[i] * q[i])\n"
+               "\n"
+               "diff_p: ℝ[3] = ∇(dot_p_q, p))\n"
+               "diff_q: ℝ[3] = ∇(dot_p_q, q))\n")
+
+        ns = run_phyk(src)
+        assert ns["diff_p"].tolist() == [4, 5, 6]
+        assert ns["diff_q"].tolist() == [1, 2, 3]
+
+        # Test differentiability nested loop.
+        nested_src = (
+            "A: ℝ[2, 3] = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]\n"
+            "total: ℝ = ∑(for i:ℕ(2) → for j:ℕ(3) → A[i, j] * A[i, j])\n"
+            "diff_A: ℝ[2, 3] = ∇(total, A)")
+        nested_ns = run_phyk(nested_src)
+        assert nested_ns["diff_A"].tolist() == [[2, 4, 6], [8, 10, 12]]
+
+        # Test differentiability class program.
+        class_src = ("class DotProduct:\n"
+                     "  p: ℝ[3]\n"
+                     "  def dot(q: ℝ[3]): ℝ:\n"
+                     "      return ∑(for i:ℕ(3) → this.p[i] * q[i])\n"
+                     "  def grad_p(q: ℝ[3]): ℝ[3]:\n"
+                     "      return ∇(this.dot(q), this.p)\n"
+                     "p: ℝ[3] = [1.0, 2.0, 3.0]\n"
+                     "q: ℝ[3] = [4.0, 5.0, 6.0]\n"
+                     "obj: DotProduct = DotProduct(p)\n"
+                     "diff_class_p: ℝ[3] = obj.grad_p(q)\n")
+        class_ns = run_phyk(class_src)
+        assert class_ns["diff_class_p"].tolist() == [4, 5, 6]
