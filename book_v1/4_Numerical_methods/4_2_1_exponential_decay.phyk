@@ -1,0 +1,15 @@
+def f(y: ℝ, θ: ℝ): ℝ:
+    return -θ * y
+
+
+timesteps: ℕ = 10
+dt: ℝ = 0.1
+
+def solver(θ: ℝ): ℝ[m]:
+    y: ℝ = 1.0
+    y_array: ℝ[1] = [1.0]
+    for i:ℕ(timesteps):
+        dy = f(y, θ)
+        y += dt * dy
+        y_array = append(y_array, y)
+    return y_array
