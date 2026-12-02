@@ -40,7 +40,7 @@ When we rotate a vector, :math:`\mathbf{r} \to R\,\mathbf{r}`, the spherical har
    Y_{\ell m}(R\,\mathbf{r}) = \sum_{m'=-\ell}^{\ell} D^{\ell}_{m m'}(R)\, Y_{\ell m'}(\mathbf{r}),
 
 where :math:`D^{\ell}(R)` is the Wigner D-matrix.
-We store the scalars in an array of shape ``[n, 128]`` and the vectors in an array of shape ``[3,n, 64]``.
+We store the scalars in an array of shape ``[n, 128]`` and the vectors in an array of shape ``[n, 3, 64]``.
 
 Combining Tensors: Tensor Products
 ----------------------------------
@@ -178,10 +178,9 @@ Every edge has the form ``[center, neighbor, shift_x, shift_y, shift_z]`` and th
    r_max: ℝ = load_nequip_weights(1)
 
    def one_hot(numbers: ℝ[n], table: ℝ[s]): ℝ[n, s]:
-       num_atoms: ℕ, num_types: ℕ = len(numbers), len(table)
-       encoding: ℝ[num_atoms, num_types] = zeros(num_atoms, num_types)
-       for atom:ℕ(num_atoms):
-           for species:ℕ(num_types):
+       encoding: ℝ[n, s] = zeros(numbers.shape[0], table.shape[0])
+       for atom:ℕ(numbers.shape[0]):
+           for species:ℕ(table.shape[0]):
                if numbers[atom] == table[species]:
                    encoding[atom, species] = 1.0
        return encoding
@@ -192,15 +191,14 @@ Every edge has the form ``[center, neighbor, shift_x, shift_y, shift_z]`` and th
 .. code-block:: text
 
    def neighbor_search(positions: ℝ[n, 3], cell: ℝ[3, 3], cutoff: ℝ, images: ℕ): ℝ[m, 5]:
-       num_atoms: ℕ = len(positions)
        offset: ℝ = (images - 1.0) / 2.0
-       max_edges: ℕ = num_atoms * num_atoms * images * images * images
+       max_edges: ℕ = positions.shape[0] * positions.shape[0] * images * images * images
        edges: ℝ[max_edges, 5] = zeros(max_edges, 5)
        shift: ℝ[3] = zeros(3)
        distance: ℝ = 0.0
        edge: ℕ = 0
-       for center:ℕ(num_atoms):
-           for neighbor:ℕ(num_atoms):
+       for center:ℕ(positions.shape[0]):
+           for neighbor:ℕ(positions.shape[0]):
                for i:ℕ(images):
                    for j:ℕ(images):
                        for k:ℕ(images):
@@ -220,10 +218,9 @@ We compute the edge vectors and lengths from the positions and edges. The edge v
 
 .. code-block:: text
 
-   def edge_selector(edges: ℝ[e, 5], column: ℕ, num_atoms: ℕ): ℝ[e, n]:
-       num_edges: ℕ = len(edges)
-       selector: ℝ[num_edges, num_atoms] = zeros(num_edges, num_atoms)
-       for edge:ℕ(num_edges):
+   def edge_selector(edges: ℝ[e, 5], column: ℕ, num_atoms: ℕ): ℝ[e, num_atoms]:
+       selector: ℝ[e, num_atoms] = zeros(edges.shape[0], num_atoms)
+       for edge:ℕ(edges.shape[0]):
            selector[edge, edges[edge, column]] = 1.0
        return selector
 
@@ -400,8 +397,7 @@ where :math:`s_j` are the normalized scalars of atom :math:`j`, and :math:`\odot
    ones1x32: ℝ[1, 32] = exp(zeros(1, 32))
 
    def conv_a(s: ℝ[n, 32], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], tp_weights: ℝ[e, 64], unit: ℝ[e, 3]): ℝ[4, n, 32]:
-       num_atoms: ℕ = len(s)
-       agg: ℝ[4, num_atoms, 32] = zeros(4, num_atoms, 32)
+       agg: ℝ[4, n, 32] = zeros(4, s.shape[0], 32)
        gathered: ℝ[e, 32] = neighbor_sel @ s
        agg[0] = center_selᵀ @ (gathered * tp_weights[:, 0:32])
        for m:ℕ(3):
@@ -419,9 +415,8 @@ The linear map gives 192 scalars (128 scalars and 64 gates). The scalars and gat
        return silu(agg[0] @ w2s[:, 0:128] / sqrt(num_embed))
 
    def gate_vectors(agg: ℝ[4, n, 32], w2s: ℝ[32, 192], w2v: ℝ[32, 64]): ℝ[3, n, 64]:
-       num_atoms: ℕ = len(agg[0])
-       gates: ℝ[num_atoms, 64] = silu(agg[0] @ w2s[:, 128:192] / sqrt(num_embed))
-       vec: ℝ[3, num_atoms, 64] = zeros(3, num_atoms, 64)
+       gates: ℝ[n, 64] = silu(agg[0] @ w2s[:, 128:192] / sqrt(num_embed))
+       vec: ℝ[3, n, 64] = zeros(3, agg.shape[1], 64)
        for m:ℕ(3):
            vec[m] = agg[1 + m] @ w2v / sqrt(num_embed) * gates
        return vec
@@ -447,8 +442,7 @@ where :math:`\|` joins the 128 and 64 channels into 192.
        return f0 @ w / sqrt(num_scalars) / sqrt(avg_num_neighbors)
 
    def linear_b_vectors(f1: ℝ[3, n, 64], w: ℝ[64, 64]): ℝ[3, n, 64]:
-       num_atoms: ℕ = len(f1[0])
-       out: ℝ[3, num_atoms, 64] = zeros(3, num_atoms, 64)
+       out: ℝ[3, n, 64] = zeros(3, f1.shape[1], 64)
        for m:ℕ(3):
            out[m] = f1[m] @ w / sqrt(num_vectors) / sqrt(avg_num_neighbors)
        return out
@@ -456,11 +450,10 @@ where :math:`\|` joins the 128 and 64 channels into 192.
    ones1x64: ℝ[1, 64] = exp(zeros(1, 64))
 
    def conv_b(s0: ℝ[n, 128], s1: ℝ[3, n, 64], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], tp_weights: ℝ[e, 192], unit: ℝ[e, 3]): ℝ[n, 192]:
-       num_atoms, num_edges = len(s0), len(unit)
-       dot: ℝ[num_edges, 64] = zeros(num_edges, 64)
+       dot: ℝ[e, 64] = zeros(unit.shape[0], 64)
        for m:ℕ(3):
            dot = dot + neighbor_sel @ s1[m] * (unit[:, m:m + 1] @ ones1x64)
-       agg: ℝ[num_atoms, 192] = zeros(num_atoms, 192)
+       agg: ℝ[n, 192] = zeros(s0.shape[0], 192)
        agg[:, 0:128] = center_selᵀ @ (neighbor_sel @ s0 * tp_weights[:, 0:128])
        agg[:, 128:192] = center_selᵀ @ (dot / sqrt(3.0) * tp_weights[:, 128:192])
        return agg
@@ -488,8 +481,7 @@ which allows the new scalars of an atom to depend on the species of that atom.
    ones1x128: ℝ[1, 128] = exp(zeros(1, 128))
 
    def self_connection(f0: ℝ[n, 128], h: ℝ[n, 32], w: ℝ[32, 128, 128]): ℝ[n, 128]:
-       num_atoms: ℕ = len(f0)
-       sc: ℝ[num_atoms, 128] = zeros(num_atoms, 128)
+       sc: ℝ[n, 128] = zeros(f0.shape[0], 128)
        for v:ℕ(32):
            sc = sc + (h[:, v:v + 1] @ ones1x128) * (f0 @ w[v]) / sqrt(4096.0)
        return sc
@@ -559,25 +551,24 @@ We put the weights and functions together in a class.
                 w_rad1_b: ℝ[8, 128], w_rad2_b: ℝ[128, 192], w_lin2_b: ℝ[192, 128], w_sc_b: ℝ[32, 128, 128],
                 w_readout: ℝ[128, 1], shifts: ℝ[89, 1]):
        def λ(positions: ℝ[n, 3], node_attrs: ℝ[n, 89], edge_shifts: ℝ[m, 3], center_sel: ℝ[m, n], neighbor_sel: ℝ[m, n], pool: ℝ[b, n]) -> ℝ[b, 1]:
-           num_atoms: ℕ = len(positions)
            vectors = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
            lengths = edge_lengths(vectors)
            edge_feats = radial_embedding(lengths)
            unit = Y1(vectors, lengths)
-           h: ℝ[num_atoms, 32] = node_embedding(node_attrs, this.w_embed)
-           s0: ℝ[num_atoms, 32] = linear_a(h, this.w_lin1_a)
+           h: ℝ[n, 32] = node_embedding(node_attrs, this.w_embed)
+           s0: ℝ[n, 32] = linear_a(h, this.w_lin1_a)
            tp_weights_a = radial_mlp_a(edge_feats, this.w_rad1_a, this.w_rad2_a)
-           agg_a: ℝ[4, num_atoms, 32] = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
-           f0: ℝ[num_atoms, 128] = gate_scalars(agg_a, this.w_lin2_s_a)
-           f1: ℝ[3, num_atoms, 64] = gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
-           t0: ℝ[num_atoms, 128] = linear_b_scalars(f0, this.w_lin1_s_b)
-           t1: ℝ[3, num_atoms, 64] = linear_b_vectors(f1, this.w_lin1_v_b)
+           agg_a: ℝ[4, n, 32] = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
+           f0: ℝ[n, 128] = gate_scalars(agg_a, this.w_lin2_s_a)
+           f1: ℝ[3, n, 64] = gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
+           t0: ℝ[n, 128] = linear_b_scalars(f0, this.w_lin1_s_b)
+           t1: ℝ[3, n, 64] = linear_b_vectors(f1, this.w_lin1_v_b)
            tp_weights_b = radial_mlp_b(edge_feats, this.w_rad1_b, this.w_rad2_b)
-           agg_b: ℝ[num_atoms, 192] = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
-           out: ℝ[num_atoms, 128] = linear_out(agg_b, this.w_lin2_b) + self_connection(f0, h, this.w_sc_b)
-           hidden: ℝ[num_atoms, 128] = silu(out)
-           node_energies: ℝ[num_atoms, 1] = readout(hidden, this.w_readout)
-           atom_energies: ℝ[num_atoms, 1] = scale_and_shift(node_energies, node_attrs, scales, this.shifts)
+           agg_b: ℝ[n, 192] = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
+           out: ℝ[n, 128] = linear_out(agg_b, this.w_lin2_b) + self_connection(f0, h, this.w_sc_b)
+           hidden: ℝ[n, 128] = silu(out)
+           node_energies: ℝ[n, 1] = readout(hidden, this.w_readout)
+           atom_energies: ℝ[n, 1] = scale_and_shift(node_energies, node_attrs, scales, this.shifts)
            pair_energies: ℝ[m, 1] = zbl_pair_energies(node_attrs @ z_column, center_sel, neighbor_sel, lengths)
            return pool @ (atom_energies + center_selᵀ @ pair_energies)
 
@@ -661,21 +652,21 @@ We process the structures in batches of ``batch_size = 20``.
 
 .. code-block:: text
 
-   def block_diagonal(single: ℝ[e, n], copies: ℕ): ℝ[m, k]:
-       rows, cols = len(single), len(single[0])
-       blocks: ℝ[copies * rows, copies * cols] = zeros(copies * rows, copies * cols)
+   def block_diagonal(single: ℝ[e, n], copies: ℕ): ℝ[copies * e, copies * n]:
+       rows, cols = single.shape[0], single.shape[1]
+       blocks: ℝ[copies * e, copies * n] = zeros(copies * rows, copies * cols)
        for copy:ℕ(copies):
            blocks[copy * rows:(copy + 1) * rows, copy * cols:(copy + 1) * cols] = single
        return blocks
 
-   def stack_rows(single: ℝ[e, c], copies: ℕ): ℝ[m, c]:
-       rows, cols = len(single), len(single[0])
-       stacked: ℝ[copies * rows, cols] = zeros(copies * rows, cols)
+   def stack_rows(single: ℝ[e, c], copies: ℕ): ℝ[copies * e, c]:
+       rows, cols = single.shape[0], single.shape[1]
+       stacked: ℝ[copies * e, c] = zeros(copies * rows, cols)
        for copy:ℕ(copies):
            stacked[copy * rows:(copy + 1) * rows] = single
        return stacked
 
-   def batch_pool(copies: ℕ, num_atoms: ℕ): ℝ[b, m]:
+   def batch_pool(copies: ℕ, num_atoms: ℕ): ℝ[copies, copies * num_atoms]:
        pool: ℝ[copies, copies * num_atoms] = zeros(copies, copies * num_atoms)
        for copy:ℕ(copies):
            pool[copy, copy * num_atoms:(copy + 1) * num_atoms] = 1.0
@@ -834,24 +825,22 @@ Full Code
    r_max: ℝ = load_nequip_weights(1)
 
    def one_hot(numbers: ℝ[n], table: ℝ[s]): ℝ[n, s]:
-       num_atoms: ℕ, num_types: ℕ = len(numbers), len(table)
-       encoding: ℝ[num_atoms, num_types] = zeros(num_atoms, num_types)
-       for atom:ℕ(num_atoms):
-           for species:ℕ(num_types):
+       encoding: ℝ[n, s] = zeros(numbers.shape[0], table.shape[0])
+       for atom:ℕ(numbers.shape[0]):
+           for species:ℕ(table.shape[0]):
                if numbers[atom] == table[species]:
                    encoding[atom, species] = 1.0
        return encoding
 
    def neighbor_search(positions: ℝ[n, 3], cell: ℝ[3, 3], cutoff: ℝ, images: ℕ): ℝ[m, 5]:
-       num_atoms: ℕ = len(positions)
        offset: ℝ = (images - 1.0) / 2.0
-       max_edges: ℕ = num_atoms * num_atoms * images * images * images
+       max_edges: ℕ = positions.shape[0] * positions.shape[0] * images * images * images
        edges: ℝ[max_edges, 5] = zeros(max_edges, 5)
        shift: ℝ[3] = zeros(3)
        distance: ℝ = 0.0
        edge: ℕ = 0
-       for center:ℕ(num_atoms):
-           for neighbor:ℕ(num_atoms):
+       for center:ℕ(positions.shape[0]):
+           for neighbor:ℕ(positions.shape[0]):
                for i:ℕ(images):
                    for j:ℕ(images):
                        for k:ℕ(images):
@@ -865,10 +854,9 @@ Full Code
                                    edge += 1
        return edges[0:edge]
 
-   def edge_selector(edges: ℝ[e, 5], column: ℕ, num_atoms: ℕ): ℝ[e, n]:
-       num_edges: ℕ = len(edges)
-       selector: ℝ[num_edges, num_atoms] = zeros(num_edges, num_atoms)
-       for edge:ℕ(num_edges):
+   def edge_selector(edges: ℝ[e, 5], column: ℕ, num_atoms: ℕ): ℝ[e, num_atoms]:
+       selector: ℝ[e, num_atoms] = zeros(edges.shape[0], num_atoms)
+       for edge:ℕ(edges.shape[0]):
            selector[edge, edges[edge, column]] = 1.0
        return selector
 
@@ -942,8 +930,7 @@ Full Code
    ones1x32: ℝ[1, 32] = exp(zeros(1, 32))
 
    def conv_a(s: ℝ[n, 32], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], tp_weights: ℝ[e, 64], unit: ℝ[e, 3]): ℝ[4, n, 32]:
-       num_atoms: ℕ = len(s)
-       agg: ℝ[4, num_atoms, 32] = zeros(4, num_atoms, 32)
+       agg: ℝ[4, n, 32] = zeros(4, s.shape[0], 32)
        gathered: ℝ[e, 32] = neighbor_sel @ s
        agg[0] = center_selᵀ @ (gathered * tp_weights[:, 0:32])
        for m:ℕ(3):
@@ -957,9 +944,8 @@ Full Code
        return silu(agg[0] @ w2s[:, 0:128] / sqrt(num_embed))
 
    def gate_vectors(agg: ℝ[4, n, 32], w2s: ℝ[32, 192], w2v: ℝ[32, 64]): ℝ[3, n, 64]:
-       num_atoms: ℕ = len(agg[0])
-       gates: ℝ[num_atoms, 64] = silu(agg[0] @ w2s[:, 128:192] / sqrt(num_embed))
-       vec: ℝ[3, num_atoms, 64] = zeros(3, num_atoms, 64)
+       gates: ℝ[n, 64] = silu(agg[0] @ w2s[:, 128:192] / sqrt(num_embed))
+       vec: ℝ[3, n, 64] = zeros(3, agg.shape[1], 64)
        for m:ℕ(3):
            vec[m] = agg[1 + m] @ w2v / sqrt(num_embed) * gates
        return vec
@@ -971,8 +957,7 @@ Full Code
        return f0 @ w / sqrt(num_scalars) / sqrt(avg_num_neighbors)
 
    def linear_b_vectors(f1: ℝ[3, n, 64], w: ℝ[64, 64]): ℝ[3, n, 64]:
-       num_atoms: ℕ = len(f1[0])
-       out: ℝ[3, num_atoms, 64] = zeros(3, num_atoms, 64)
+       out: ℝ[3, n, 64] = zeros(3, f1.shape[1], 64)
        for m:ℕ(3):
            out[m] = f1[m] @ w / sqrt(num_vectors) / sqrt(avg_num_neighbors)
        return out
@@ -980,11 +965,10 @@ Full Code
    ones1x64: ℝ[1, 64] = exp(zeros(1, 64))
 
    def conv_b(s0: ℝ[n, 128], s1: ℝ[3, n, 64], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], tp_weights: ℝ[e, 192], unit: ℝ[e, 3]): ℝ[n, 192]:
-       num_atoms, num_edges = len(s0), len(unit)
-       dot: ℝ[num_edges, 64] = zeros(num_edges, 64)
+       dot: ℝ[e, 64] = zeros(unit.shape[0], 64)
        for m:ℕ(3):
            dot = dot + neighbor_sel @ s1[m] * (unit[:, m:m + 1] @ ones1x64)
-       agg: ℝ[num_atoms, 192] = zeros(num_atoms, 192)
+       agg: ℝ[n, 192] = zeros(s0.shape[0], 192)
        agg[:, 0:128] = center_selᵀ @ (neighbor_sel @ s0 * tp_weights[:, 0:128])
        agg[:, 128:192] = center_selᵀ @ (dot / sqrt(3.0) * tp_weights[:, 128:192])
        return agg
@@ -999,8 +983,7 @@ Full Code
    ones1x128: ℝ[1, 128] = exp(zeros(1, 128))
 
    def self_connection(f0: ℝ[n, 128], h: ℝ[n, 32], w: ℝ[32, 128, 128]): ℝ[n, 128]:
-       num_atoms: ℕ = len(f0)
-       sc: ℝ[num_atoms, 128] = zeros(num_atoms, 128)
+       sc: ℝ[n, 128] = zeros(f0.shape[0], 128)
        for v:ℕ(32):
            sc = sc + (h[:, v:v + 1] @ ones1x128) * (f0 @ w[v]) / sqrt(4096.0)
        return sc
@@ -1042,21 +1025,21 @@ Full Code
    force_weight: ℝ = 1.0
 
 
-   def block_diagonal(single: ℝ[e, n], copies: ℕ): ℝ[m, k]:
-       rows, cols = len(single), len(single[0])
-       blocks: ℝ[copies * rows, copies * cols] = zeros(copies * rows, copies * cols)
+   def block_diagonal(single: ℝ[e, n], copies: ℕ): ℝ[copies * e, copies * n]:
+       rows, cols = single.shape[0], single.shape[1]
+       blocks: ℝ[copies * e, copies * n] = zeros(copies * rows, copies * cols)
        for copy:ℕ(copies):
            blocks[copy * rows:(copy + 1) * rows, copy * cols:(copy + 1) * cols] = single
        return blocks
 
-   def stack_rows(single: ℝ[e, c], copies: ℕ): ℝ[m, c]:
-       rows, cols = len(single), len(single[0])
-       stacked: ℝ[copies * rows, cols] = zeros(copies * rows, cols)
+   def stack_rows(single: ℝ[e, c], copies: ℕ): ℝ[copies * e, c]:
+       rows, cols = single.shape[0], single.shape[1]
+       stacked: ℝ[copies * e, c] = zeros(copies * rows, cols)
        for copy:ℕ(copies):
            stacked[copy * rows:(copy + 1) * rows] = single
        return stacked
 
-   def batch_pool(copies: ℕ, num_atoms: ℕ): ℝ[b, m]:
+   def batch_pool(copies: ℕ, num_atoms: ℕ): ℝ[copies, copies * num_atoms]:
        pool: ℝ[copies, copies * num_atoms] = zeros(copies, copies * num_atoms)
        for copy:ℕ(copies):
            pool[copy, copy * num_atoms:(copy + 1) * num_atoms] = 1.0
@@ -1078,25 +1061,24 @@ Full Code
                 w_rad1_b: ℝ[8, 128], w_rad2_b: ℝ[128, 192], w_lin2_b: ℝ[192, 128], w_sc_b: ℝ[32, 128, 128],
                 w_readout: ℝ[128, 1], shifts: ℝ[89, 1]):
        def λ(positions: ℝ[n, 3], node_attrs: ℝ[n, 89], edge_shifts: ℝ[m, 3], center_sel: ℝ[m, n], neighbor_sel: ℝ[m, n], pool: ℝ[b, n]) -> ℝ[b, 1]:
-           num_atoms: ℕ = len(positions)
            vectors = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
            lengths = edge_lengths(vectors)
            edge_feats = radial_embedding(lengths)
            unit = Y1(vectors, lengths)
-           h: ℝ[num_atoms, 32] = node_embedding(node_attrs, this.w_embed)
-           s0: ℝ[num_atoms, 32] = linear_a(h, this.w_lin1_a)
+           h: ℝ[n, 32] = node_embedding(node_attrs, this.w_embed)
+           s0: ℝ[n, 32] = linear_a(h, this.w_lin1_a)
            tp_weights_a = radial_mlp_a(edge_feats, this.w_rad1_a, this.w_rad2_a)
-           agg_a: ℝ[4, num_atoms, 32] = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
-           f0: ℝ[num_atoms, 128] = gate_scalars(agg_a, this.w_lin2_s_a)
-           f1: ℝ[3, num_atoms, 64] = gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
-           t0: ℝ[num_atoms, 128] = linear_b_scalars(f0, this.w_lin1_s_b)
-           t1: ℝ[3, num_atoms, 64] = linear_b_vectors(f1, this.w_lin1_v_b)
+           agg_a: ℝ[4, n, 32] = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
+           f0: ℝ[n, 128] = gate_scalars(agg_a, this.w_lin2_s_a)
+           f1: ℝ[3, n, 64] = gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
+           t0: ℝ[n, 128] = linear_b_scalars(f0, this.w_lin1_s_b)
+           t1: ℝ[3, n, 64] = linear_b_vectors(f1, this.w_lin1_v_b)
            tp_weights_b = radial_mlp_b(edge_feats, this.w_rad1_b, this.w_rad2_b)
-           agg_b: ℝ[num_atoms, 192] = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
-           out: ℝ[num_atoms, 128] = linear_out(agg_b, this.w_lin2_b) + self_connection(f0, h, this.w_sc_b)
-           hidden: ℝ[num_atoms, 128] = silu(out)
-           node_energies: ℝ[num_atoms, 1] = readout(hidden, this.w_readout)
-           atom_energies: ℝ[num_atoms, 1] = scale_and_shift(node_energies, node_attrs, scales, this.shifts)
+           agg_b: ℝ[n, 192] = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
+           out: ℝ[n, 128] = linear_out(agg_b, this.w_lin2_b) + self_connection(f0, h, this.w_sc_b)
+           hidden: ℝ[n, 128] = silu(out)
+           node_energies: ℝ[n, 1] = readout(hidden, this.w_readout)
+           atom_energies: ℝ[n, 1] = scale_and_shift(node_energies, node_attrs, scales, this.shifts)
            pair_energies: ℝ[m, 1] = zbl_pair_energies(node_attrs @ z_column, center_sel, neighbor_sel, lengths)
            return pool @ (atom_energies + center_selᵀ @ pair_energies)
        def fit_energy_offset() -> ℝ:
