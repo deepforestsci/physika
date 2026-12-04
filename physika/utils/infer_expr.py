@@ -407,7 +407,7 @@ def expr_chain_index(node: Any,
 
     shape = get_tensor_shape(obj_t)
     if shape is None and isinstance(
-            obj_t, tuple) and len(obj_t) == 2 and obj_t[0] == "tensor":
+            obj_t, tuple) and len(obj_t) >= 2 and obj_t[0] == "tensor":
         shape = [d for d, _ in obj_t[1]]
 
     # Inner expression is already a scalar

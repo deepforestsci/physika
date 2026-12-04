@@ -133,8 +133,10 @@ class A(nn.Module):
         self.x = torch.as_tensor(x).float()
         self.y = torch.as_tensor(y).float()
         self.z = torch.as_tensor(z).float()
-        self.c1 = torch.as_tensor(c1).float()
-        self.c2 = torch.as_tensor(c2).float()
+        self.c1 = torch.as_tensor(c1)
+        self.c1 = self.c1 if self.c1.is_complex() else self.c1.float()
+        self.c2 = torch.as_tensor(c2)
+        self.c2 = self.c2 if self.c2.is_complex() else self.c2.float()
         self.total1 = int(total1)
         self.total2 = int(total2)
 

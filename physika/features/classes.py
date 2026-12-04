@@ -37,6 +37,93 @@ def is_learnable(type_spec: str) -> bool:
     return False
 
 
+def is_complex_type(type_spec: Any) -> bool:
+    """
+    Returns True for the complex types ``ℂ`` and ``ℂ[...]``.
+
+    Parameters
+    ----------
+    type_spec: Any
+        Physika type spec, e.g. ``"ℝ"``, ``"ℂ"``, ``("tensor", dims)`` or
+        ``("tensor", dims, "ℂ")``.
+
+    Returns
+    -------
+    bool
+        True if values of this type may be complex.
+
+    Examples
+    --------
+    >>> from physika.features.classes import is_complex_type
+    >>> is_complex_type("ℂ")
+    True
+    >>> is_complex_type(("tensor", [("n", "invariant")], "ℂ"))
+    True
+    >>> is_complex_type(("tensor", [("n", "invariant")]))
+    False
+    """
+    return type_spec == "ℂ" or (isinstance(type_spec, tuple)
+                                and type_spec[0] == "tensor"
+                                and len(type_spec) > 2 and type_spec[2] == "ℂ")
+
+
+def tensor_conversion(target: str,
+                      source: str,
+                      type_spec: Any,
+                      indent: str,
+                      device: bool = False,
+                      requires_grad: bool = False) -> list:
+    """
+    Code lines that convert a class field or method argument to a tensor.
+
+    Real types are converted with ``.float()``. For ``ℂ`` and ``ℂ[...]`` types
+    a complex value is kept complex, since ``.float()`` would drop its
+    imaginary part; a real value passed for a complex type is still
+    converted with ``.float()``.
+
+    Parameters
+    ----------
+    target: str
+        Name assigned to, e.g. ``"x"`` or ``"self.x"``.
+    source: str
+        Name of the incoming value.
+    type_spec: Any
+        Declared Physika type of the value.
+    indent: str
+        Indentation of the emitted lines.
+    device: bool
+        Place the tensor on ``DEVICE``.
+    requires_grad: bool
+        Mark the result as requiring gradients.
+
+    Returns
+    -------
+    list
+        Lines of Python code.
+
+    Examples
+    --------
+    >>> from physika.features.classes import tensor_conversion
+    >>> tensor_conversion("x", "x", "ℝ", "", device=True)
+    ['x = torch.as_tensor(x, device=DEVICE).float()']
+    >>> tensor_conversion("x", "x", "ℂ", "", device=True)
+    ['x = torch.as_tensor(x, device=DEVICE)', 'x = x if x.is_complex() else x.float()']
+    """
+    dev = ", device=DEVICE" if device else ""
+    grad = ".requires_grad_(True)" if requires_grad else ""
+    if not is_complex_type(type_spec):
+        return [
+            f"{indent}{target} = torch.as_tensor({source}{dev}).float(){grad}"
+        ]
+    keep = f"{target} if {target}.is_complex() else {target}.float()"
+    if requires_grad:
+        keep = f"({keep}){grad}"
+    return [
+        f"{indent}{target} = torch.as_tensor({source}{dev})",
+        f"{indent}{target} = {keep}",
+    ]
+
+
 def replace_class_params(code: str, all_params: list) -> str:
     """
     Add `self.` prefix to class params to match Python code.
@@ -273,15 +360,13 @@ def emit_method(
     for pname, ptype in params:
         if is_learnable(ptype):
             if pname != "learnable_grads":
-                if pname in grad_targets:
-                    method_lines.append(
-                        f"        {pname} = torch.as_tensor("
-                        f"{pname}, device=DEVICE).float().requires_grad_(True)"
-                    )
-                else:
-                    method_lines.append(
-                        f"        {pname} = torch.as_tensor({pname}, device=DEVICE).float()"
-                    )
+                method_lines.extend(
+                    tensor_conversion(pname,
+                                      pname,
+                                      ptype,
+                                      "        ",
+                                      device=True,
+                                      requires_grad=pname in grad_targets))
 
     # lower torch code from CIC elaborated term
     if resolved is not None:
@@ -458,8 +543,9 @@ def generate_class(
                 )
             else:
                 # add tensor so grad flows through
-                class_lines.append(
-                    f"        self.{pname} = torch.as_tensor({pname}).float()")
+                class_lines.extend(
+                    tensor_conversion(f"self.{pname}", pname, ptype,
+                                      "        "))
         elif ptype == "ℕ":
             class_lines.append(f"        self.{pname} = int({pname})")
         elif ptype == "list":

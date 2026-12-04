@@ -76,7 +76,13 @@ def p_type_tangent(p):
 
 def p_type_tensor(p):
     """type_spec : TYPE LBRACKET dimension_list RBRACKET"""
-    p[0] = ("tensor", p[3])
+    # A complex tensor keeps its element type as a third entry,
+    # ("tensor", dims, "ℂ"), so that code generation can keep its values
+    # complex. Real tensors stay ("tensor", dims).
+    if p[1] == "ℂ":
+        p[0] = ("tensor", p[3], "ℂ")
+    else:
+        p[0] = ("tensor", p[3])
 
 
 def p_type_with_unit(p):

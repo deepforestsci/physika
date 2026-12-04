@@ -67,7 +67,8 @@ class SpectralConv(nn.Module):
 
     def forward(self, x):
         this = self
-        x = torch.as_tensor(x, device=DEVICE).float()
+        x = torch.as_tensor(x, device=DEVICE)
+        x = x if x.is_complex() else x.float()
         x_ft = torch.fft.rfft(x)
         x_ft = x_ft[:, :int(self.modes)]
         out_ft = compl_mul1d(x_ft, self.weights1)

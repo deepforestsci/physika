@@ -1,7 +1,8 @@
 from physika.features.classes import (is_learnable, replace_class_params,
                                       unwrap_return, build_class, emit_method,
                                       generate_class, make_parser_rules,
-                                      ClassFeature)
+                                      ClassFeature, is_complex_type,
+                                      tensor_conversion)
 import re
 import pytest
 from physika.utils.ast_utils import build_unified_ast, ast_to_torch_expr
@@ -798,3 +799,73 @@ class TestnnModuleList:
             "if all(isinstance(i, (int, float, torch.Tensor)) for i in layers) "  # noqa
             "else list(layers)")
         assert expected in pytorch_code
+
+
+complex_class_src = """
+class Phase:
+    z: ℂ[p]
+    r: ℝ[p]
+    def rotate(v: ℂ[n]): ℂ[n]:
+        return v * this.z
+    def shift(v: ℂ[n], u: ℝ[n]): ℂ[n]:
+        return v + u * this.r
+
+ph: Phase = Phase([1j, 2j], [1.0, 2.0])
+w: ℂ[2] = [1j, 2j]
+v: ℝ[2] = [1.0, 1.0]
+print(ph.rotate(w))
+print(ph.shift(w, v))
+print(ph.rotate(v))
+"""
+
+
+class TestComplexClassValues:
+    """
+    Complex (ℂ, ℂ[...]) class fields and method arguments keep their
+    imaginary part; real ones are converted with ``.float()`` as before.
+    """
+
+    def test_is_complex_type(self):
+        assert is_complex_type("ℂ")
+        assert is_complex_type(("tensor", [("n", "invariant")], "ℂ"))
+        assert not is_complex_type("ℝ")
+        assert not is_complex_type(("tensor", [("n", "invariant")]))
+
+    def test_tensor_conversion(self):
+        real = ("tensor", [(2, "invariant")])
+        assert tensor_conversion("x", "x", real, "", device=True) == [
+            "x = torch.as_tensor(x, device=DEVICE).float()"
+        ]
+        assert tensor_conversion("self.z", "z", "ℂ", "") == [
+            "self.z = torch.as_tensor(z)",
+            "self.z = self.z if self.z.is_complex() else self.z.float()",
+        ]
+        assert tensor_conversion("x", "x", "ℂ", "", requires_grad=True)[1] \
+            == "x = (x if x.is_complex() else x.float()).requires_grad_(True)"
+
+    def test_parser_keeps_complex_element_type(self):
+        ast = parse_physika("x: ℂ[3] = [1j, 2j, 3j]\n"
+                            "y: ℝ[3] = [1.0, 2.0, 3.0]\n")
+        decls = {node[1]: node[2] for node in ast["program"]}
+        assert decls["x"] == ("tensor", [(3, "invariant")], "ℂ")
+        assert decls["y"] == ("tensor", [(3, "invariant")])
+
+    def test_execution(self):
+        # v * z with v = [i, 2i], z = [i, 2i]; v + u * r; a real argument
+        # passed for ℂ[n] stays real and is promoted by the product.
+        results = capture_output(complex_class_src)
+        assert results == ("[(-1+0j), (-4+0j)] ∈ ℂ[2]\n"
+                           "[(1+1j), (2+2j)] ∈ ℂ[2]\n"
+                           "[1j, 2j] ∈ ℂ[2]\n")
+
+    def test_type_checking(self):
+        assert type_errors(complex_class_src) == []
+
+    def test_codegen(self):
+        ast = parse_source_to_ast(complex_class_src)
+        code = from_ast_to_torch(ast)
+        assert ("self.z = self.z if self.z.is_complex() else self.z.float()"
+                in code)
+        assert "self.r = torch.as_tensor(r).float()" in code
+        assert "v = v if v.is_complex() else v.float()" in code
+        assert "u = torch.as_tensor(u, device=DEVICE).float()" in code
