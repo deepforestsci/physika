@@ -737,11 +737,8 @@ def ast_to_torch_expr(node: ASTNode,
             "sin": "torch.sin",
             "cos": "torch.cos",
             "sqrt": "torch.sqrt",
-<<<<<<< HEAD
             "abs": "torch.abs",
-=======
             "sum": "torch.sum",
->>>>>>> b75b956a (refactor: update torch.abs function call)
             "mean": "torch.mean",
             "real": "torch.real",
         }
@@ -808,13 +805,11 @@ def ast_to_torch_expr(node: ASTNode,
                 return f"compute_grad(lambda {lamb_var}: {inner_call}, {arg_strs[1]})"  # noqa
             return f"compute_grad({', '.join(arg_strs)})"
 
-<<<<<<< HEAD
         elif func_name == "sum":
             return f"torch.sum({arg} if isinstance({arg}, torch.Tensor) else torch.tensor(float({arg})))"  # noqa
-=======
+
         if func_name == "abs":
             return f"torch.abs({arg} if isinstance({arg}, torch.Tensor) else torch.tensor(float({arg})))"  # noqa
->>>>>>> b75b956a (refactor: update torch.abs function call)
 
         elif func_name == "subs":
             # Substitution is used in mathematical expression which replace
