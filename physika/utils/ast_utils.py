@@ -916,7 +916,7 @@ def ast_to_torch_expr(node: ASTNode,
             f"torch.stack(["
             f"{body_code} "
             f"for {tmp} in range(int({start_code}), int({end_code})) "
-            f"for {loop_var} in [torch.tensor(float({tmp}), device=DEVICE))]])"  # noqa
+            f"for {loop_var} in [torch.tensor(float({tmp}), device=DEVICE)]])"  # noqa
         )
 
     elif op == "equation_string":

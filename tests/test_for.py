@@ -116,3 +116,8 @@ class TestFunctionLevelImplicitForLoops:
         expected = torch.tensor(expected)
 
         assert torch.allclose(results, expected, rtol=r_tol)
+
+    def test_implicit_with_range(self, for_ns):
+        """Test for implicit for loop with range"""
+        arange_arr = for_ns["arange_arr"]
+        assert arange_arr.tolist() == [0.0, 1.0, 2.0, 3.0]

@@ -71,6 +71,17 @@ add
 t : ℝ[2, 3, 4] = for i : ℕ(2) → for j : ℕ(3) → for k : ℕ(4) → i + j + k
 t
 
+# 2.5 explicit for loop range
+
+def arange(start: ℕ, end: ℕ): ℝ[n]:
+    arr: ℝ[n] = for i: ℕ(start, end) → i
+    return arr
+
+start: ℕ = 0
+end: ℕ = 4
+arange_arr: ℝ[n] = arange(start, end)
+print(arange_arr)
+
 # For-loop range inferred from indexed array
 # 2.5 Single array transform
 arr : ℝ[5] = [1.0, 2.0, 3.0, 4.0, 5.0]
