@@ -367,7 +367,7 @@ def test_escape_word_guards_the_rest():
 def test_escape_word_in_nested_loop_and_prefix():
     """
     In a nested loop the loop body is guarded too, and the escape uses the
-    statements' prefix.
+    statement's prefix.
     """
     off = ("num", 0.0)
     guard = ("cond_neq", ("var", "on"), off)

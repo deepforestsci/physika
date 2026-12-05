@@ -131,8 +131,8 @@ BODY_TAGS = ("body_assign", "body_decl", "body_call", "body_if",
 
 def subnodes(node: Any, skip: tuple = ()) -> Iterator[tuple]:
     """
-    Every AST node in ``node``. ``subnodes``, if skip is sepcidfied, avoids
-    going thoriug the holes of a macro node expresisons.
+    Every AST node in ``node``. ``subnodes``, if skip is specified, avoids
+    going through the holes of a macro node expresisons.
 
     Parameters
     ----------
