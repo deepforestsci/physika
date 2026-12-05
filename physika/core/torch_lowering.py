@@ -576,7 +576,7 @@ def lower(expr: Expr, names: Dict[FVarId, str], env: Environment,
                 idx_src = lower(args[3], names, env, resolved_names)
                 return f"{vec_src}[int({idx_src})]"
             if name == "Vec.set":
-                # mutatation inplce
+                # mutatation inplace
                 vec_src = lower(args[2], names, env, resolved_names)
                 idx_src = lower(args[3], names, env, resolved_names)
                 val_src = lower(args[4], names, env, resolved_names)
