@@ -19,29 +19,37 @@ from physika.core.expr import (
     Lit,
     MData,
     MVar,
+    MVarId,
+    NatLit,
     Proj,
     Sort,
     BinderInfo,
 )
 from physika.utils.cic_utils.expr_utils import (
+    abstract_fvars,
+    instantiate,
     instantiate1,
     instantiate_level_params_in_expr,
     has_mvar,
 )
 from physika.core.local_context import LocalContext
 from physika.core.metavar import MetaVarContext, MetaVarContextState, MetaVarKind  # noqa: E501
+from physika.core.metavar import collect_fvars_rec, collect_unassigned
+from physika.utils.ast_utils import ASTNode, local_assigned_names
 from physika.core.environment import Environment
 from physika.core.reduction import is_def_eq, whnf
 from physika.core import kernel
 from physika.core.kernel import KernelException
 
 from physika.core.elab.dim_typespec import (
+    _NAT_CONST,
     _TYPE_0_LEVEL,
     collect_dim_vars_ordered,
     elaborate_func_type,
     elaborate_method_type,
     elaborate_struct_kind_and_ctor,
     struct_field_names,
+    struct_size_fields,
     typespec_to_cic_resolved,
 )
 from physika.core.elab.termination import (
@@ -53,10 +61,52 @@ from physika.core.elab.termination import (
 # )
 from physika.core.elab.body_elab import (
     # elaborate_dist_call,
+    assign_fresh_dims,
     elaborate_expr,
     elaborate_stmts_with_return,
     error_type_str,
+    resolve_dim_or_fresh,
 )
+from physika.utils.cic_utils.elab_utils import (explicit_this_methods,
+                                                head_const_of,
+                                                mutating_methods,
+                                                receiver_update_stmts)
+
+
+def mutated_receiver(expr_ast: ASTNode, env: Dict[str, Expr],
+                     elab: "Elab") -> Optional[str]:
+    """
+    The variable ``g`` a top level ``g.m(...)`` changes, when ``m`` is a
+    mutating method of ``g``'s class.
+
+    Parameters
+    ----------
+    expr_ast : ASTNode
+        Top level expression statement.
+    env : Dict[str, Expr]
+        Top level names to CIC values.
+    elab : Elab
+        Elaborator holding the environment's mutating methods.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import Elab, mutated_receiver
+    >>> from physika.core.environment import Environment
+    >>> call = ("method_call", ("var", "g"), "add_edge", [])
+    >>> mutated_receiver(call, {}, Elab(Environment())) is None
+    True
+    """
+    if not (isinstance(expr_ast, tuple) and len(expr_ast) >= 3
+            and expr_ast[0] == "method_call"
+            and isinstance(expr_ast[1], tuple) and expr_ast[1][0] == "var"):
+        return None
+    receiver = expr_ast[1][1]
+    obj = env.get(receiver)
+    head = None if obj is None else head_const_of(elab, obj)
+    if (head is not None and f"{head.name}.{expr_ast[2]}"
+            in elab.state.env.mutating_methods):
+        return receiver
+    return None
 
 
 def open_telescope(cic_type: Expr, elab: "Elab") -> Tuple:
@@ -227,6 +277,280 @@ class ElabState:
         self.lctx = lctx
         self.mctx = mctx
         self.errors = errors if errors is not None else []
+
+
+def program_nat_const(name: str, env: Environment) -> Optional[Expr]:
+    """
+    The constant of a registered top level ``ℕ`` variable, used as a dim
+    (``x: ℝ[nx]``), or ``None``.
+
+    Parameters
+    ----------
+    name : str
+        Top level variable name.
+    env : Environment
+        Environment the program variables are registered in.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import program_nat_const
+    >>> from physika.core.environment import Environment
+    >>> program_nat_const("nx", Environment()) is None
+    True
+    """
+    if name in env.program_vars and env.constants[name].type == _NAT_CONST:
+        return Const(name, ())
+    return None
+
+
+def is_value_typespec(type_spec) -> bool:
+    """
+    Whether ``type_spec`` is a number or array type (``ℝ``, ``ℕ``,
+    ``ℝ[n, 3]``, with or without units), the types top level variables
+    are registered with.
+
+    Parameters
+    ----------
+    type_spec : Union[str, tuple]
+        Declared Physika type.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import is_value_typespec
+    >>> is_value_typespec(("tensor", [(3, "invariant")]))
+    True
+    >>> is_value_typespec("ℤ")
+    False
+    """
+    while isinstance(type_spec, tuple) and type_spec and \
+            type_spec[0] == "unit_typed":
+        type_spec = type_spec[1]
+    return type_spec in ("ℝ", "ℕ") or (isinstance(type_spec, tuple)
+                                       and bool(type_spec)
+                                       and type_spec[0] == "tensor")
+
+
+def program_assignment_counts(program: list) -> Dict[str, int]:
+    """
+    Number of top level statements declaring or assigning each name,
+    loop bodies included.
+
+    Parameters
+    ----------
+    program : list
+        Top level statements of the unified AST.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import program_assignment_counts
+    >>> program_assignment_counts([("decl", "x", "ℝ", ("num", 1.0)),
+    ...                            ("assign", "x", ("num", 2.0)),
+    ...                            ("decl", "y", "ℝ", ("num", 1.0))])
+    {'x': 2, 'y': 1}
+    """
+    counts: Dict[str, int] = {}
+    for stmt in program:
+        for name in sorted(local_assigned_names([stmt])):
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def program_var_value(expr_ast, decl_type: Expr,
+                      elab: "Elab") -> Optional[Expr]:
+    """
+    The CIC value of a top level declaration's right hand side and
+    checks against ``decl_type``, else ``None``.
+
+    Parameters
+    ----------
+    expr_ast : ASTNode
+        Right hand side of the declaration.
+    decl_type : Expr
+        Declared CIC type the value is checked against.
+    elab : Elab
+        Elaborator, its state is restored after elaborating.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import Elab, program_var_value
+    >>> from physika.core.inductive import mk_builtin_env
+    >>> from physika.core.expr import Const
+    >>> elab = Elab(mk_builtin_env())
+    >>> program_var_value(("num", 0.1), Const("Real", ()), elab)
+    Lit(val=0.1)
+    >>> program_var_value(("var", "unknown"), Const("Real", ()), elab) is None
+    True
+    """
+    snap = elab.save()
+    try:
+        cic = elab.state.mctx.instantiate_mvars(
+            elaborate_expr(expr_ast, {}, elab, [], expected_type=decl_type))
+        if has_mvar(cic):
+            return None
+        kernel.check(cic, decl_type, elab.state.env, elab.state.lctx,
+                     elab.state.mctx)
+        return cic
+    except Exception:
+        return None
+    finally:
+        elab.restore(snap)
+
+
+def register_program_vars(program: list, elab: "Elab", reserved: set) -> None:
+    """
+    Register each top level declaration with a number or array type whose
+    dims are known (``dt: ℝ = 0.1``, ``x: ℝ[nx]``) as a constant
+
+    Parameters
+    ----------
+    program : list
+        Top level statements of the unified AST.
+    elab : Elab
+        Elaborator whose environment gets the constants.
+    reserved : set
+        Function and class names, never registered.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import Elab, register_program_vars
+    >>> from physika.core.inductive import mk_builtin_env
+    >>> elab = Elab(mk_builtin_env())
+    >>> register_program_vars([("decl", "dt", "ℝ", ("num", 0.1))], elab,
+    ...                       set())
+    >>> elab.state.env.constants["dt"].value
+    Lit(val=0.1)
+    >>> "dt" in elab.state.env.program_vars
+    True
+    """
+    env = elab.state.env
+    counts = program_assignment_counts(program)
+    for stmt in program:
+        if not (isinstance(stmt, tuple) and stmt and stmt[0] == "decl"
+                and len(stmt) >= 4):
+            continue
+        name, type_spec, expr_ast = stmt[1], stmt[2], stmt[3]
+        if name in env.constants or name in reserved or \
+                not is_value_typespec(type_spec):
+            continue
+        dims = collect_dim_vars_ordered([(name, type_spec)], None)
+        if any(program_nat_const(d, env) is None for d in dims):
+            continue
+        decl_type = typespec_to_cic_resolved(
+            type_spec, lambda d: program_nat_const(d, env))
+        value = (program_var_value(expr_ast, decl_type, elab)
+                 if counts.get(name) == 1 else None)
+        env.add_constant(ConstantInfo(name, (), decl_type, value))
+        env.program_vars.add(name)
+
+
+def register_solved_program_vars(program: list, program_types: dict,
+                                 program_fvar_names: dict,
+                                 env: Environment) -> bool:
+    """
+    Register the top level variables whose types the program pass solved
+    A type mentioning a top level ``let`` refers to its constant instead,
+    and a variable declared more than once is left out.
+
+    Parameters
+    ----------
+    program : list
+        Top level statements of the unified AST.
+    program_types : dict
+        Each top level name's type solved by the program pass.
+    program_fvar_names : dict
+        Top level ``let`` FVars to their names.
+    env : Environment
+        Environment to register the constants in.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import register_solved_program_vars
+    >>> from physika.core.environment import Environment
+    >>> from physika.core.expr import Const
+    >>> env = Environment()
+    >>> register_solved_program_vars([("decl", "y", "ℝ", ("num", 1.0))],
+    ...                              {"y": Const("Real", ())}, {}, env)
+    True
+    >>> sorted(env.program_vars)
+    ['y']
+    """
+    counts = program_assignment_counts(program)
+    fvar_ids = {fid.id: name for fid, name in program_fvar_names.items()}
+    registered = False
+    for name, decl_type in program_types.items():
+        if name in env.constants or counts.get(name) != 1:
+            continue
+        free: list = []
+        collect_fvars_rec(decl_type, free, set())
+        names = [fvar_ids.get(fid.id) for fid in free]
+        if any(n is None or n not in env.program_vars for n in names):
+            continue
+        fvars = [FVar(fid) for fid in free]
+        decl_type = instantiate(abstract_fvars(decl_type, fvars),
+                                [Const(n, ()) for n in names])
+        env.add_constant(ConstantInfo(name, (), decl_type, None))
+        env.program_vars.add(name)
+        registered = True
+    return registered
+
+
+def close_telescope(cic_type: Expr, fvars: List[FVar], body: Expr) -> Expr:
+    """
+    Put ``body``, written over the opened binders ``fvars``, back as the
+    body of the ``ForallE`` chain ``cic_type``.
+
+    Parameters
+    ----------
+    cic_type : Expr
+        ``ForallE`` chain that was opened.
+    fvars : List[FVar]
+        FVars of the opened binders, outermost first.
+    body : Expr
+        New body written over ``fvars``.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import close_telescope
+    >>> from physika.core.expr import BinderInfo, Const, FVar, FVarId, ForallE
+    >>> nat = Const("Nat", ())
+    >>> m = FVar(FVarId("m.0"))
+    >>> pi = ForallE("m", nat, nat, BinderInfo.IMPLICIT)
+    >>> closed = close_telescope(pi, [m], m)
+    >>> closed.body, closed.binder_info
+    (BVar(idx=0), <BinderInfo.IMPLICIT: 2>)
+    """
+    binders = []
+    for _ in fvars:
+        binders.append(cic_type)
+        cic_type = cic_type.body
+    # the innermost binder is BVar(0)
+    result = abstract_fvars(body, fvars[::-1])
+    for b in reversed(binders):
+        result = ForallE(b.binder_name, b.binder_type, result, b.binder_info)
+    return result
+
+
+def head_beta(expr: Expr) -> Expr:
+    """
+    Reduce ``(fun x => b) a`` at the head to ``b[x := a]``, as a
+    ``Nat.rec`` loop's type ``motive n`` is, keeping ``b`` as written.
+
+    Parameters
+    ----------
+    expr : Expr
+        Term to reduce at its head.
+
+    Example
+    -------
+    >>> from physika.core.elab.elab import head_beta
+    >>> from physika.core.expr import App, BinderInfo, BVar, Const, Lam, Lit
+    >>> nat = Const("Nat", ())
+    >>> head_beta(App(Lam("k", nat, BVar(0), BinderInfo.DEFAULT), Lit(2)))
+    Lit(val=2)
+    """
+    while isinstance(expr, App) and isinstance(expr.func, Lam):
+        expr = instantiate1(expr.func.body, expr.arg)
+    return expr
 
 
 class Elab:
@@ -560,7 +884,8 @@ class Elab:
             return self.infer_type(reduced)
 
         if isinstance(expr, Lit):
-            if isinstance(expr.val, int):
+            # reduction makes NatLit literals
+            if isinstance(expr.val, (int, NatLit)):
                 return Const("Nat", ())
             else:  # float
                 return Const("Real", ())
@@ -676,9 +1001,10 @@ class Elab:
                     f"(a built-in, e.g. Vec/Nat/Real, or another "
                     f"declaration): name already registered")
                 continue
+            body_fields = class_def.get("fields", [])
             try:
                 kind, ctor_type, num_params, dim_vars = (
-                    elaborate_struct_kind_and_ctor(name, fields))
+                    elaborate_struct_kind_and_ctor(name, fields, body_fields))
 
             except Exception as exc:
                 errors.append(
@@ -714,6 +1040,8 @@ class Elab:
                 errors.append(f"class '{name}': {exc}")
                 continue
             class_meta[name] = (num_params, dim_vars)
+            self.state.env.struct_size_fields[name] = struct_size_fields(
+                fields, body_fields)
 
         # Method signatures registered as `ClassName.method` constants
         # with an explicit leading `this : ClassName` parameter.
@@ -722,6 +1050,16 @@ class Elab:
             if name not in class_meta:
                 continue
             num_params, dim_vars = class_meta[name]
+            fnames = struct_field_names(name, self.state.env) or []
+            size_field_idx = {
+                d: fnames.index(d)
+                for d in self.state.env.struct_size_fields.get(name, {})
+            }
+            mutating = mutating_methods(explicit_this_methods(class_def))
+            self.state.env.mutating_methods |= {
+                f"{name}.{m}"
+                for m in mutating
+            }
             for method in class_def.get("methods", []):
                 m_name = method.get("name")
                 qualified = f"{name}.{m_name}"
@@ -735,7 +1073,8 @@ class Elab:
                     continue
                 try:
                     m_type = elaborate_method_type(name, num_params, dim_vars,
-                                                   method)
+                                                   method, size_field_idx,
+                                                   m_name in mutating)
                 except Exception as exc:
                     errors.append(
                         f"In method '{qualified}': could not elaborate "
@@ -746,6 +1085,12 @@ class Elab:
                                  level_params=(),
                                  type=m_type,
                                  value=None))
+
+        # Top level variables read by function bodies
+        register_program_vars(
+            unified_ast.get("program", []), self,
+            set(unified_ast.get("functions", {}))
+            | set(unified_ast.get("classes", {})))
 
         for name, func_def in unified_ast.get("functions", {}).items():
             try:
@@ -771,111 +1116,21 @@ class Elab:
         mutual_cycle_members = check_mutual_recursion_termination(
             unified_ast.get("functions", {}), errors)
 
+        func_errors: Dict[str, list] = {}
         for name, func_def in unified_ast.get("functions", {}).items():
             if name not in funcs_out:
                 continue
-            cic_type = funcs_out[name]
-            snap = self.save()
-            self.state.mctx.depth += 1
-            errors_before = len(errors)
-            try:
-                inner, fvar_env, binder_order, return_type_cic = (
-                    open_telescope(cic_type, self))
-                body_node = func_def.get("body")
-                statements = func_def.get("statements", [])
-                has_terminal = body_node is not None or any(
-                    isinstance(s, tuple) and s
-                    and s[0] == "body_if_else_return" for s in statements)
-                if has_terminal:
-                    if name not in mutual_cycle_members:
-                        check_recursive_termination(name,
-                                                    func_def.get("params", []),
-                                                    body_node, statements,
-                                                    errors,
-                                                    f"In function '{name}'")
-                    body_cic, inner, cur_env, local_decls, fvar_names = elaborate_stmts_with_return(  # noqa: E501
-                        statements, body_node, fvar_env, inner, errors,
-                        f"In function '{name}'")
-                    body_closed = inner.state.mctx.instantiate_mvars(body_cic)
-                    return_type_for_check = return_type_cic
-                    try:
-                        body_type_for_unify = inner.infer_type(body_closed)
-                        if inner.unify(body_type_for_unify, return_type_cic):
-                            return_type_for_check = (
-                                inner.state.mctx.instantiate_mvars(
-                                    return_type_cic))
-                    except Exception:
-                        pass
-                    try:
-                        kernel.check(body_closed, return_type_for_check,
-                                     inner.state.env, inner.state.lctx,
-                                     inner.state.mctx)
-
-                        solved_cic_type = inner.state.mctx.instantiate_mvars(
-                            cic_type)
-                        self.state.env.constants[name].type = solved_cic_type
-                        funcs_out[name] = solved_cic_type
-                        local_decls_closed = [
-                            (nm, inner.state.mctx.instantiate_mvars(rhs))
-                            for nm, rhs in local_decls
-                        ]
-                        synthetic_holes = find_synthetic_hole_names(
-                            inner.state.mctx, body_closed,
-                            *(rhs for _, rhs in local_decls_closed))
-                        if synthetic_holes:
-                            errors.append(
-                                f"In function '{name}': an earlier error "
-                                f"left unresolved placeholder(s) for "
-                                f"{', '.join(synthetic_holes)}")
-                        # check no MVars
-                        if (not has_mvar(body_closed) and not any(
-                                has_mvar(rhs) for _, rhs in local_decls_closed)
-                                and len(errors) == errors_before):
-                            # check binder args order
-                            n_dim_vars = len(binder_order) - len(
-                                func_def.get("params", []))
-                            is_dim_var = [
-                                i < n_dim_vars
-                                for i in range(len(binder_order))
-                            ]
-                            compiled_names, param_order = resolve_binder_names(
-                                binder_order, is_dim_var)
-                            for _, fv in binder_order:
-                                fvar_names[fv.id] = compiled_names[fv.id]
-                            dim_rename = {
-                                nm: compiled_names[fv.id]
-                                for nm, fv in binder_order[:n_dim_vars]
-                                if compiled_names[fv.id] != nm
-                            }
-                            resolved_bodies[name] = (
-                                body_closed,
-                                fvar_names,
-                                local_decls_closed,
-                                param_order,
-                                dim_rename,
-                            )
-                    except KernelException as exc:
-                        exp_s = error_type_str(return_type_for_check, inner)
-                        errors.append(
-                            f"In function '{name}': kernel check failed "
-                            f"against declared return type {exp_s}: {exc}")
-                    except Exception as exc:
-                        errors.append(
-                            f"In function '{name}': internal error during "
-                            f"type checking: {exc}")
-            except Exception as exc:
-                errors.append(
-                    f"In function '{name}': internal error during type "
-                    f"checking: {exc}")
-            finally:
-                self.state.mctx.depth -= 1
-                self.restore(snap)
+            func_errors[name] = []
+            self.verify_function_body(name, func_def, funcs_out,
+                                      resolved_bodies, mutual_cycle_members,
+                                      func_errors[name])
 
         # Step 3: Verify each class method signature with kernel
+        head_errors, errors = errors, []
         for cname, class_def in unified_ast.get("classes", {}).items():
             if cname not in class_meta:
                 continue
-            for method in class_def.get("methods", []):
+            for method in explicit_this_methods(class_def):
                 m_name = method.get("name")
                 qualified = f"{cname}.{m_name}"
                 method_ci = self.state.env.constants.get(qualified)
@@ -898,6 +1153,16 @@ class Elab:
                             body_fvar_env = {**field_env, **fvar_env}
                     body_node = method.get("body")
                     statements = method.get("statements", [])
+                    if qualified in self.state.env.mutating_methods:
+                        # returns updated ``this``
+                        mutating = {
+                            q.split(".", 1)[1]
+                            for q in self.state.env.mutating_methods
+                            if q.startswith(f"{cname}.")
+                        }
+                        statements = receiver_update_stmts(
+                            statements, "this", mutating)
+                        body_node = ("var", "this")
                     has_terminal = body_node is not None or any(
                         isinstance(s, tuple) and s
                         and s[0] == "body_if_else_return" for s in statements)
@@ -974,12 +1239,195 @@ class Elab:
                 finally:
                     self.state.mctx.depth -= 1
                     self.restore(snap)
+        method_errors = errors
 
         # Step 4: Verify top level programs with kernel
+        program_errors: list = []
+        resolved_program, program_fvar_names, program_types = (
+            self.elaborate_program(unified_ast, program_errors))
+
+        # Step 5: top level variables typed by Step 4 are registered too
+        program = unified_ast.get("program", [])
+        if register_solved_program_vars(program, program_types,
+                                        program_fvar_names, self.state.env):
+            for name, func_def in unified_ast.get("functions", {}).items():
+                if name not in funcs_out or name in resolved_bodies:
+                    continue
+                func_errors[name] = []
+                self.verify_function_body(name, func_def, funcs_out,
+                                          resolved_bodies,
+                                          mutual_cycle_members,
+                                          func_errors[name])
+            program_errors = []
+            resolved_program, program_fvar_names, program_types = (
+                self.elaborate_program(unified_ast, program_errors))
+
+        errors = (head_errors +
+                  [e for errs in func_errors.values()
+                   for e in errs] + method_errors + program_errors)
+
+        return {
+            "functions": funcs_out,
+            "errors": errors,
+            "resolved_bodies": resolved_bodies,
+            "resolved_methods": resolved_methods,
+            "resolved_program": resolved_program,
+            "resolved_program_fvar_names": program_fvar_names,
+        }
+
+    def verify_function_body(self, name: str, func_def: dict, funcs_out: dict,
+                             resolved_bodies: dict, mutual_cycle_members: set,
+                             errors: list) -> None:
+        """Elaborate a function body and verify it against its registered
+        type with the kernel. A verified body is added to
+        ``resolved_bodies`` and its solved type to ``funcs_out``.
+
+        Parameters
+        ----------
+        name : str
+            Function name, registered by ``elaborate``.
+        func_def : dict
+            Parsed function definition.
+        funcs_out : dict
+            Function name to CIC type.
+        resolved_bodies : dict
+            Function name to its verified body, filled in here.
+        mutual_cycle_members : set
+            Functions in a mutual recursion cycle.
+        errors : list
+            Diagnostics list to append to.
+        """
+        cic_type = funcs_out[name]
+        snap = self.save()
+        self.state.mctx.depth += 1
+        errors_before = len(errors)
+        try:
+            inner, fvar_env, binder_order, return_type_cic = (open_telescope(
+                cic_type, self))
+            # return-only dims live under the parameters, so ``ℝ[n]`` can
+            # be solved to ``m + 1`` from a parameter ``x: ℝ[m]``
+            ret_mvars: List[MVarId] = []
+            collect_unassigned(return_type_cic, inner.state.mctx, ret_mvars,
+                               set())
+            for mv in ret_mvars:
+                inner.state.mctx.find_decl(mv).lctx = inner.state.lctx
+            body_node = func_def.get("body")
+            statements = func_def.get("statements", [])
+            has_terminal = body_node is not None or any(
+                isinstance(s, tuple) and s and s[0] == "body_if_else_return"
+                for s in statements)
+            if has_terminal:
+                if name not in mutual_cycle_members:
+                    check_recursive_termination(name,
+                                                func_def.get("params", []),
+                                                body_node, statements, errors,
+                                                f"In function '{name}'")
+                body_cic, inner, cur_env, local_decls, fvar_names = elaborate_stmts_with_return(  # noqa: E501
+                    statements, body_node, fvar_env, inner, errors,
+                    f"In function '{name}'")
+                body_closed = inner.state.mctx.instantiate_mvars(body_cic)
+                return_type_for_check = return_type_cic
+                try:
+                    body_type_for_unify = head_beta(
+                        inner.infer_type(body_closed))
+                    assign_fresh_dims(return_type_cic, body_type_for_unify,
+                                      {mv.id: MVar(mv)
+                                       for mv in ret_mvars}, inner)
+                    if inner.unify(body_type_for_unify, return_type_cic):
+                        return_type_for_check = (
+                            inner.state.mctx.instantiate_mvars(return_type_cic)
+                        )
+                except Exception:
+                    pass
+                try:
+                    kernel.check(body_closed, return_type_for_check,
+                                 inner.state.env, inner.state.lctx,
+                                 inner.state.mctx)
+
+                    solved_cic_type = close_telescope(
+                        inner.state.mctx.instantiate_mvars(cic_type),
+                        [fv for _, fv in binder_order],
+                        inner.state.mctx.instantiate_mvars(return_type_cic))
+                    self.state.env.constants[name].type = solved_cic_type
+                    funcs_out[name] = solved_cic_type
+                    local_decls_closed = [
+                        (nm, inner.state.mctx.instantiate_mvars(rhs))
+                        for nm, rhs in local_decls
+                    ]
+                    synthetic_holes = find_synthetic_hole_names(
+                        inner.state.mctx, body_closed,
+                        *(rhs for _, rhs in local_decls_closed))
+                    if synthetic_holes:
+                        errors.append(
+                            f"In function '{name}': an earlier error "
+                            f"left unresolved placeholder(s) for "
+                            f"{', '.join(synthetic_holes)}")
+                    # check no MVars
+                    if (not has_mvar(body_closed) and not any(
+                            has_mvar(rhs) for _, rhs in local_decls_closed)
+                            and len(errors) == errors_before):
+                        # check binder args order
+                        n_dim_vars = len(binder_order) - len(
+                            func_def.get("params", []))
+                        is_dim_var = [
+                            i < n_dim_vars for i in range(len(binder_order))
+                        ]
+                        compiled_names, param_order = resolve_binder_names(
+                            binder_order, is_dim_var)
+                        for _, fv in binder_order:
+                            fvar_names[fv.id] = compiled_names[fv.id]
+                        dim_rename = {
+                            nm: compiled_names[fv.id]
+                            for nm, fv in binder_order[:n_dim_vars]
+                            if compiled_names[fv.id] != nm
+                        }
+                        resolved_bodies[name] = (
+                            body_closed,
+                            fvar_names,
+                            local_decls_closed,
+                            param_order,
+                            dim_rename,
+                        )
+                except KernelException as exc:
+                    exp_s = error_type_str(return_type_for_check, inner)
+                    errors.append(
+                        f"In function '{name}': kernel check failed "
+                        f"against declared return type {exp_s}: {exc}")
+                except Exception as exc:
+                    errors.append(
+                        f"In function '{name}': internal error during "
+                        f"type checking: {exc}")
+        except Exception as exc:
+            errors.append(f"In function '{name}': internal error during type "
+                          f"checking: {exc}")
+        finally:
+            self.state.mctx.depth -= 1
+            self.restore(snap)
+
+    def elaborate_program(self, unified_ast: dict,
+                          errors: list) -> Tuple[dict, dict, dict]:
+        """Elaborate and kernel check the top level program, each
+        declaration a ``let`` over the following ones.
+
+        Parameters
+        ----------
+        unified_ast : dict
+            Output of ``build_unified_ast()``.
+        errors : list
+            Diagnostics list to append to.
+
+        Returns
+        -------
+        Tuple[dict, dict, dict]
+            Verified statements by index, FVar names of the ``let``
+            variables, and the CIC type of each variable's first
+            declaration.
+        """
         top_env: dict = {}
         cur_elab = self
         program_fvar_names: dict = {}
         resolved_program: dict = {}
+        program_types: dict = {}
         for idx, stmt in enumerate(unified_ast.get("program", [])):
             if not (isinstance(stmt, tuple) and stmt):
                 continue
@@ -990,10 +1438,20 @@ class Elab:
                 var_name, type_spec, expr_ast = stmt[1], None, stmt[2]
             elif tag == "expr" and len(stmt) >= 2:
                 var_name, type_spec, expr_ast = None, None, stmt[1]
+                receiver = mutated_receiver(expr_ast, top_env, cur_elab)
+                if receiver is not None:
+                    # ``g.add_edge(…)`` is ``g = g.add_edge(…)``
+                    tag, var_name = "assign", receiver
             else:
                 continue
+            # a new dim (``m`` in ``r: ℝ[2, m] = solver(θ)``) is solved
+            # from the value's type
+            fresh: Dict[str, Expr] = {}
+            label = f"At top level ('{var_name}')"
             known_decl_type = (typespec_to_cic_resolved(
-                type_spec, top_env.get) if type_spec is not None else None)
+                type_spec, lambda d: resolve_dim_or_fresh(
+                    d, top_env, cur_elab, fresh, errors, label))
+                               if type_spec is not None else None)
             try:
                 cic = elaborate_expr(expr_ast,
                                      top_env,
@@ -1008,6 +1466,25 @@ class Elab:
                 cic_closed = cur_elab.state.mctx.instantiate_mvars(cic)
                 if has_mvar(cic_closed):
                     continue
+                if fresh:
+                    assert known_decl_type is not None
+                    value_type = cur_elab.state.mctx.instantiate_mvars(
+                        cur_elab.infer_type(cic_closed))
+                    assign_fresh_dims(known_decl_type, value_type, fresh,
+                                      cur_elab)
+                    cur_elab.unify(value_type, known_decl_type)
+                    known_decl_type = cur_elab.state.mctx.instantiate_mvars(
+                        known_decl_type)
+                    unsolved = [
+                        d for d, mv in fresh.items()
+                        if has_mvar(cur_elab.state.mctx.instantiate_mvars(mv))
+                    ]
+                    if unsolved:
+                        errors.append(
+                            f"At top level ('{var_name}'): cannot "
+                            f"determine dimension '{unsolved[0]}' from its "
+                            "value")
+                        continue
                 if known_decl_type is not None:
                     decl_type = known_decl_type
                     kernel.check(cic_closed, decl_type, cur_elab.state.env,
@@ -1028,16 +1505,14 @@ class Elab:
                                                  cic_closed)
                 top_env = {**top_env, var_name: fv}
                 program_fvar_names[fv.id] = var_name
+                program_types.setdefault(var_name, decl_type)
+            for dim_name, mvar in fresh.items():
+                top_env = {
+                    **top_env, dim_name:
+                    cur_elab.state.mctx.instantiate_mvars(mvar)
+                }
             resolved_program[idx] = (var_name, cic_closed)
-
-        return {
-            "functions": funcs_out,
-            "errors": errors,
-            "resolved_bodies": resolved_bodies,
-            "resolved_methods": resolved_methods,
-            "resolved_program": resolved_program,
-            "resolved_program_fvar_names": program_fvar_names,
-        }
+        return resolved_program, program_fvar_names, program_types
 
     def save(self) -> MetaVarContextState:
         """

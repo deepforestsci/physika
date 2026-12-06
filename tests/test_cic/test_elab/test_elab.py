@@ -10,10 +10,26 @@ from physika.core.elab.elab import (
 )
 from physika.core.environment import Environment, ConstantInfo
 from physika.core.expr import (App, BVar, Const, ForallE, FVar, FVarId, Lam,
-                               LetE, Lit, MData, MVar, Proj, Sort, BinderInfo)
+                               LetE, Lit, MData, MVar, NatLit, Proj, Sort,
+                               BinderInfo)
+from physika.core.inductive import mk_builtin_env
+from tests.test_codegen import parse_source_to_ast
 from physika.core.level import LMVar, LSucc, LZero
 from physika.core.local_context import LocalContext
 from physika.core.metavar import MetaVarContext, MetaVarKind
+
+APPEND_TWO = """
+def append(u : ℝ[n], v : ℝ): ℝ[n+1]:
+    return u + [v]
+
+def two(k: ℕ): ℝ[2, k+1]:
+    X: ℝ[1] = [0.0]
+    S: ℝ[1] = [5.0]
+    for i:ℕ(k):
+        X = append(X, 1.0)
+        S = append(S, 2.0)
+    return [X, S]
+"""
 
 
 class TestOpenTelescope:
@@ -119,6 +135,135 @@ class TestElabState:
                           errs)
         assert state.errors is errs
 
+    def test_function_reads_top_level_variables(self):
+        """
+        A function body reads a top level variable declared after it, a
+        constant of its declared type. One declared once has its value,
+        one reassigned later is opaque.
+        """
+        src = """
+def step(state: ℝ[2]): ℝ[2]:
+    return state + 0.5 * dt * state
+
+dt: ℝ = 0.1
+lr: ℝ = 0.5
+lr = lr * 2.0
+step([1.0, 2.0])
+"""
+        elab = Elab(mk_builtin_env())
+        result = elab.elaborate(parse_source_to_ast(src))
+        assert result["errors"] == []
+        assert "step" in result["resolved_bodies"]
+        env = elab.state.env
+        assert {"dt", "lr"} <= env.program_vars
+        assert env.constants["dt"].value == Lit(0.1)
+        assert env.constants["lr"].value is None
+
+    def test_return_dim_named_like_top_level_nat(self):
+        """
+        A return dim named like a top level ``ℕ`` variable is that
+        variable (``ℝ[2, timesteps + 1]``).
+        """
+        src = APPEND_TWO.replace("def two(k: ℕ): ℝ[2, k+1]:",
+                                     "def two(): ℝ[2, timesteps + 1]:")
+        src = src.replace("for i:ℕ(k):", "for i:ℕ(timesteps):")
+        src += "timesteps: ℕ = 3\n"
+        result = Elab(mk_builtin_env()).elaborate(parse_source_to_ast(src))
+        assert result["errors"] == []
+        assert "two" in result["resolved_bodies"]
+
+    def test_new_dim_solved_from_value(self):
+        """
+        ``states: ℝ[2, m] = two(k)`` introduces ``m``, solved to ``k + 1``
+        from ``two``'s type, then used in types and values.
+        """
+        src = APPEND_TWO + """
+def last_mean(k: ℕ): ℝ:
+    states: ℝ[2, m] = two(k)
+    X: ℝ[m] = states[0]
+    return X[m - 1] / m
+
+r: ℝ[2, p] = two(3)
+first: ℝ[p] = r[0]
+"""
+        elab = Elab(mk_builtin_env())
+        result = elab.elaborate(parse_source_to_ast(src))
+        assert result["errors"] == []
+        _, _, local_decls, _, _ = result["resolved_bodies"]["last_mean"]
+        m_value = dict(local_decls)["m"]
+        assert m_value.func.func == Const("Nat.add", ())
+        # ``first``'s type, solved by the program pass, is registered
+        assert "first" in elab.state.env.program_vars
+
+    def test_class_size_fields_and_mutating_methods(self):
+        """
+        A body field's dim ``n`` is a stored field read as ``this.n``,
+        methods changing ``this`` return the updated object and nested
+        loops verify.
+        """
+        src = """
+class Graph():
+    adjacency: ℝ[n, n]
+    def num_vertices() → ℝ:
+        return n * 1.0
+    def degree_sq_sum(s: ℝ) → ℝ:
+        m: ℝ[n, n] = this.adjacency
+        acc: ℝ = 0
+        for i : ℕ(n):
+            d: ℝ = 0
+            for j : ℕ(n):
+                d += s * m[i, j]
+            acc += d * d
+        return acc
+    def set_edge(u: ℕ, v: ℕ, w: ℝ):
+        m: ℝ[n, n] = this.adjacency
+        new_adj: ℝ[n, n] = for a : ℕ(n) → for b : ℕ(n) → m[a, b]
+        new_adj[u, v] = w
+        this.adjacency = new_adj
+    def add_edge(u: ℕ, v: ℕ):
+        this.set_edge(u, v, 1.0)
+    def grow(new_n: ℕ) → ℝ[new_n, new_n]:
+        old: ℝ[n, n] = this.adjacency
+        result: ℝ[new_n, new_n] = for a : ℕ(new_n) → for b : ℕ(new_n) → a * 0.0
+        for a : ℕ(n):
+            for b : ℕ(n):
+                result[a, b] = old[a, b]
+        return result
+    def add_vertex(new_n: ℕ):
+        this.adjacency = this.grow(new_n)
+"""
+        elab = Elab(mk_builtin_env())
+        result = elab.elaborate(parse_source_to_ast(src))
+        assert result["errors"] == []
+        assert set(result["resolved_methods"]) == {
+            "Graph.num_vertices", "Graph.degree_sq_sum", "Graph.set_edge",
+            "Graph.add_edge", "Graph.grow", "Graph.add_vertex"
+        }
+        assert elab.state.env.struct_size_fields["Graph"] == {
+            "n": ("adjacency", 0)
+        }
+        assert elab.state.env.mutating_methods == {
+            "Graph.set_edge", "Graph.add_edge", "Graph.add_vertex"
+        }
+        ret = elab.state.env.constants["Graph.add_vertex"].type
+        while isinstance(ret, ForallE):
+            ret = ret.body
+        assert ret == Const("Graph", ())
+
+    def test_unsolved_new_dim_is_an_error(self):
+        """
+        A new dim the value's type doesn't determine is reported.
+        """
+        src = """
+def f(x: ℝ): ℝ:
+    y: ℝ[m] = x
+    return x
+"""
+        errors = Elab(mk_builtin_env()).elaborate(
+            parse_source_to_ast(src))["errors"]
+        assert any("cannot determine dimension 'm' of 'y'" in e
+                   for e in errors)
+
 
 class TestElab:
     """
@@ -202,6 +347,8 @@ class TestElab:
         elab = Elab(Environment())
         assert elab.infer_type(Lit(1.0)) == Const("Real", ())
         assert elab.infer_type(Lit(1)) == Const("Nat", ())
+        # reduction makes ``NatLit`` literals, typed ``Nat`` as the kernel
+        assert elab.infer_type(Lit(NatLit(1))) == Const("Nat", ())
 
     def test_sort_bumps_universe_level(self):
         """

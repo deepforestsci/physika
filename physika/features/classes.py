@@ -159,16 +159,15 @@ def build_class(constructor_params: Optional[list], body_items: list) -> dict:
     }
 
 
-def emit_method(
-    method: dict,
-    all_params: list,
-    constructor_params: list,
-    to_expr: Callable,
-    scalar_only: bool,
-    resolved: Optional[tuple] = None,
-    resolved_names: Collection[str] = (),
-    grad_targets: Collection[str] = ()
-) -> list[str]:
+def emit_method(method: dict,
+                all_params: list,
+                constructor_params: list,
+                to_expr: Callable,
+                scalar_only: bool,
+                resolved: Optional[tuple] = None,
+                resolved_names: Collection[str] = (),
+                grad_targets: Collection[str] = (),
+                dim_lets: Optional[list] = None) -> list[str]:
     """
     Emit code for a class method as an ``nn.Module`` class.
 
@@ -194,6 +193,8 @@ def emit_method(
         Variable names used as differentiation targets in ``grad()``
         calls.  Collected by ``collect_grad_targets`` during the
         analysis pass.
+    dim_lets: Optional[list]
+        ``n = ...`` lines binding the class size fields the body uses.
 
     Returns
     -------
@@ -209,7 +210,7 @@ def emit_method(
     >>> emit_method(ke, [], [("mass", "ℝ")], ast_to_torch_expr, True)
     ['', '    def ke(self):', '        this = self', '        return (0.5 * self.mass)']
     """
-    from physika.utils.ast_utils import emit_body_stmts
+    from physika.utils.ast_utils import emit_body_stmts, dim_var_preamble
     from physika.core.torch_lowering import (dim_var_name, dim_extraction_stmt,
                                              apply_dim_rename,
                                              lower_function_body)
@@ -241,6 +242,7 @@ def emit_method(
         f"    def {py_name}({', '.join(all_args)}):",
         "        this = self",  # runtime alias to access ``self``
     ]
+    method_lines += [f"        {line}" for line in dim_lets or []]
 
     if resolved is not None and dim_vars:
         bound_dim_vars = set()
@@ -269,6 +271,14 @@ def emit_method(
                     method_lines.append(f"        if {var_name} is None:")
                     method_lines.append(stmt)
                     bound_dim_vars.add(var_name)
+
+    if resolved is None:
+        # Dim vars the body uses read from tensor params
+        # and fields
+        sources = list(params) + [(f"self.{fname}", ftype)
+                                  for fname, ftype in constructor_params]
+        method_lines += dim_var_preamble(statements, body, sources,
+                                         set(param_names), "        ")
 
     for pname, ptype in params:
         if is_learnable(ptype):
@@ -365,12 +375,11 @@ def emit_method(
     return method_lines
 
 
-def generate_class(
-    name: str,
-    class_def: dict,
-    resolved_methods: Optional[dict] = None,
-    resolved_names: Collection[str] = ()
-) -> str:
+def generate_class(name: str,
+                   class_def: dict,
+                   resolved_methods: Optional[dict] = None,
+                   resolved_names: Collection[str] = (),
+                   method_dim_lets: Optional[dict] = None) -> str:
     """
     Emit a ``nn.Module`` subclass from a Physika class definition.
 
@@ -386,6 +395,8 @@ def generate_class(
         CIC verified class meethods which will be lowered to torch code.
     resolved_names: Collection[str]
         Function and method names with ``dim_var=None`` parameter.
+    method_dim_lets: Optional[dict]
+        Per method, ``n = ...`` lines binding the class size fields it uses.
 
     Returns
     -------
@@ -431,6 +442,7 @@ def generate_class(
     methods = class_def["methods"]
 
     all_params = list(constructor_params) + list(fields)
+    dim_lets = method_dim_lets or {}
 
     forward = next((m for m in methods if m["name"] == "λ"), None)
 
@@ -546,7 +558,8 @@ def generate_class(
                                   scalar_only,
                                   resolved=method_resolved,
                                   resolved_names=resolved_names,
-                                  grad_targets=grad_targets)
+                                  grad_targets=grad_targets,
+                                  dim_lets=dim_lets.get(method["name"]))
         except Exception as e:
             # Method was CIC verified but torch_lowering failed
             # fall back to raw-AST codegen for this method.
@@ -557,7 +570,8 @@ def generate_class(
                                   constructor_params,
                                   ast_to_torch_expr,
                                   scalar_only,
-                                  resolved_names=resolved_names)
+                                  resolved_names=resolved_names,
+                                  dim_lets=dim_lets.get(method["name"]))
         class_lines.extend(m_lines)
 
     return "\n".join(class_lines)
@@ -1551,7 +1565,8 @@ class ClassFeature(ELF):
             """
             _, name, class_def = node
 
-            generated_class_def = generate_class(name, class_def)
+            generated_class_def = generate_class(
+                name, class_def, method_dim_lets=ctx.get("method_dim_lets"))
             self.learnable_params.update(class_def.get("learnable_params", []))
             return generated_class_def
 
