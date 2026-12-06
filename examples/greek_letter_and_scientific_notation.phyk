@@ -75,3 +75,18 @@ print(sum_p)
 # dot product of `p` and `q` array
 dot_p_q: ℝ = ∑(for i:N(3) -> p[i] * q[i])
 print(dot_p_q)
+
+
+# ---------------------
+# abs value |..|
+# ---------------------
+
+v: ℝ = -1
+
+abs_v: ℝ = |v|
+print(abs_v)
+
+
+v_expr: ℝ = z + 2
+abs_v_expr: ℝ = |v_expr|
+print(abs_v_expr)

@@ -738,6 +738,7 @@ def ast_to_torch_expr(node: ASTNode,
             "cos": "torch.cos",
             "sqrt": "torch.sqrt",
             "abs": "torch.abs",
+            "sum": "torch.sum",
             "mean": "torch.mean",
             "real": "torch.real",
         }
@@ -806,6 +807,9 @@ def ast_to_torch_expr(node: ASTNode,
 
         elif func_name == "sum":
             return f"torch.sum({arg} if isinstance({arg}, torch.Tensor) else torch.tensor(float({arg})))"  # noqa
+
+        if func_name == "abs":
+            return f"torch.abs({arg} if isinstance({arg}, torch.Tensor) else torch.tensor(float({arg})))"  # noqa
 
         elif func_name == "subs":
             # Substitution is used in mathematical expression which replace
