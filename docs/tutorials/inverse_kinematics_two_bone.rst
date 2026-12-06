@@ -7,10 +7,10 @@ it. The opposite direction, **forward kinematics**, is straightforward: add
 up the two bones and find where the hand ends up. The problem is useful in
 robotics and animation [Aristidou2018]_.
 
-We write the forward map from joint angles to hand position and let
-Physika's ``∇`` compute the gradient of the squared miss. Gradient descent then
-finds the angles, without needing an inverse formula. For two bones, a
-closed-form solution exists, so we use it as a check. We also fit the bone
+We write the forward map from joint angles to hand position. Then we
+calculate the gradient of the squared miss using ``∇`` and use gradient
+descent to find the angles, without needing an inverse formula. For two bones,
+a closed-form solution exists, so we use it as a check. We also fit the bone
 lengths from measured hand positions.
 
 
@@ -37,10 +37,11 @@ so the hand is at
 
 .. math::
 
-    \begin{align*}
+    \begin{aligned}
     x &= l_1 \cos\phi_1 + l_2 \cos\phi_2, \\
     y &= l_1 \sin\phi_1 + l_2 \sin\phi_2.
-    \end{align*}
+    \end{aligned}
+    \label{hand-two-bones}
 
 Here :math:`(x, y)` is the hand position. We use :math:`l_1 = l_2 = 4`. The angles are stored as
 :math:`\theta = [\theta_0, \theta_1]`, which is ``θ[0]`` and ``θ[1]`` in the
@@ -59,8 +60,8 @@ Part 1: Finding the Joint Angles
 1.1 The Forward Map
 ~~~~~~~~~~~~~~~~~~~
 
-``hand`` is the formula from The Arm written as a loop, so it works for any
-number of bones.
+``hand`` is equation :math:`\eqref{hand-two-bones}` from The Arm written as a
+loop, so it works for any number of bones.
 
 .. math::
 
@@ -82,8 +83,10 @@ angles, so it is the direction :math:`\phi_i` of the current bone:
 :math:`\theta_0` after the first pass and :math:`\theta_0 + \theta_1` after the
 second. ``x``, ``y`` and ``φ`` all start at zero.
 
-For example, with the angles :math:`\theta = [0.1, 0.5]` the function returns
-about :math:`(7.28, 2.66)`.
+Here ``n`` is the number of bones, so ``n = 2`` for our arm.
+
+For example, with the angles :math:`\theta = [0.1, 0.5]`, bone lengths
+:math:`[4, 4]` and ``n = 2``, the function returns about :math:`(7.28, 2.66)`.
 
 
 1.2 The Arm and the Target
@@ -119,8 +122,8 @@ square root and leaves a smooth function with a simple gradient.
         d: ℝ[2] = hand(θ, l, n) - target
         return sum(d * d)
 
-In the code, ``d`` is the miss vector, and ``sum(d * d)`` is
-:math:`d_x^2 + d_y^2`.
+In the code, ``d`` is the miss vector. ``d * d`` multiplies each entry of ``d``
+by itself, so ``sum(d * d)`` adds up the squares, :math:`d_x^2 + d_y^2`.
 
 For the starting angles :math:`\theta = [0.1, 0.5]`, the hand is at about
 (7.28, 2.66) and the target is at (5, 5), so the miss is
@@ -342,7 +345,7 @@ In Part 1 we knew the bone lengths and found the joint angles. Here it is the ot
 
 We move the arm to four known joint settings, picked by hand, and note where the hand ends up. We make these measurements ourselves, using bone lengths :math:`(4, 4)`, so we know the right answer to check against. The fit only gets the measurements, not the lengths.
 
-We start from a wrong guess, :math:`[3, 5]`. For this guess, we work out where the hand would be at each of the four settings and square the miss from the measured position. The loss is the sum of the four:
+We start from an initial guess, :math:`[3, 5]`. For this guess, we work out where the hand would be at each of the four settings and square the miss from the measured position. The loss is the sum of the four:
 
 .. math::
 
