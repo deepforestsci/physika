@@ -28,7 +28,7 @@ relative to the first bone.
    :align: center
    :width: 60%
 
-   A two-bone arm in the pose that reaches the target at (5, 5).
+   Figure 1: A two-bone arm in the pose that reaches the target at (5, 5).
 
 A bone of length :math:`l` pointing at angle :math:`\phi` reaches
 :math:`(l\cos\phi,\; l\sin\phi)` from where it starts. The first bone points at
@@ -36,16 +36,28 @@ A bone of length :math:`l` pointing at angle :math:`\phi` reaches
 so the hand is at
 
 .. math::
+    :nowrap:
 
+    \begin{equation}
     \begin{aligned}
     x &= l_1 \cos\phi_1 + l_2 \cos\phi_2, \\
     y &= l_1 \sin\phi_1 + l_2 \sin\phi_2.
     \end{aligned}
     \label{hand-two-bones}
+    \end{equation}
 
 Here :math:`(x, y)` is the hand position. We use :math:`l_1 = l_2 = 4`. The angles are stored as
 :math:`\theta = [\theta_0, \theta_1]`, which is ``θ[0]`` and ``θ[1]`` in the
 code.
+
+The same equation as a Physika function that returns :math:`x` and :math:`y`:
+
+.. code-block:: text
+
+    def hand_two_bones(θ: ℝ[2], l: ℝ[2]): ℝ[2]:
+        x: ℝ = l[0] * cos(θ[0]) + l[1] * cos(θ[0] + θ[1])
+        y: ℝ = l[0] * sin(θ[0]) + l[1] * sin(θ[0] + θ[1])
+        return [x, y]
 
 .. note::
 
@@ -73,9 +85,9 @@ loop, so it works for any number of bones.
     def hand(θ: ℝ[m], l: ℝ[m], n: ℕ): ℝ[2]:
         x, y, φ: ℝ = 0.0, 0.0, 0.0
         for i: ℕ(n):
-            φ = φ + θ[i]
-            x = x + l[i] * cos(φ)
-            y = y + l[i] * sin(φ)
+            φ: ℝ = φ + θ[i]
+            x: ℝ = x + l[i] * cos(φ)
+            y: ℝ = y + l[i] * sin(φ)
         return [x, y]
 
 ``φ`` is the running sum of the joint
@@ -99,7 +111,7 @@ shoulder and is therefore within reach.
 .. code-block:: text
 
     l: ℝ[2] = [4.0, 4.0]
-    n_bones: ℕ = len(l)
+    n_bones: ℕ = 2
     reach: ℝ = sum(l)
     target: ℝ[2] = [5.0, 5.0]
 
@@ -200,13 +212,6 @@ For the second angle,
 
 Both ways give the same gradient, about [-46.2346, -25.7693].
 
-.. note::
-
-    ``J`` has no type annotation. The type checker reports ``∇`` of a vector
-    function with the shape of ``θ``, but at run time ``J`` is the 2 × 2 matrix
-    printed above.
-
-
 1.5 Gradient Descent
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -235,7 +240,7 @@ We also save the angles and the gradient at each step in ``history`` and
         history[i] = θ
         g: ℝ[2] = ∇(L(θ, l, n_bones, target), θ)
         gradients[i] = g
-        θ = θ - η * g
+        θ: ℝ[2] = θ - η * g
 
     print(θ)
     print(hand(θ, l, n_bones))
@@ -254,20 +259,55 @@ about [0.3312, 0.6288].
    :align: center
    :width: 60%
 
-   The arm during gradient descent, from step 0 to step 260.
+   Figure 2: The arm during gradient descent, from step 0 to step 260.
 
 After 1000 steps, the angles converge to about [0.2987, 0.9734],
 placing the hand at (5, 5). The final loss is about :math:`1.8 \times 10^{-12}`, and it falls below
 :math:`10^{-6}` after 243 steps.
 
-The plot below shows the loss on a log scale.
+The plot below shows the loss on a log scale. To draw it, add a helper to
+``physika/runtime.py`` (Physika has no built-in ``plot_loss``). It takes the
+saved ``history``, works out the loss at each step, and plots it:
+
+.. code-block:: python
+
+    def plot_loss(history, l, target):
+        import numpy as np
+        import matplotlib.pyplot as plt
+
+        angles = history.detach().numpy()
+        lengths = l.detach().numpy()
+        goal = target.detach().numpy()
+
+        # Hand position for every saved set of angles, then the squared miss.
+        phi = np.cumsum(angles, axis=1)
+        hand = np.stack([(lengths * np.cos(phi)).sum(axis=1),
+                         (lengths * np.sin(phi)).sum(axis=1)], axis=1)
+        loss = ((hand - goal) ** 2).sum(axis=1)
+
+        first = int(np.argmax(loss < 1e-6))
+
+        plt.figure(figsize=(6, 4))
+        plt.semilogy(loss, color="#1f4e8c", linewidth=2)
+        plt.axhline(1e-6, color="gray", linestyle="--", linewidth=1)
+        plt.axvline(first, color="tab:red", linestyle=":", linewidth=1)
+        plt.text(first + 8, loss[0] * 0.5, f"step {first}", color="tab:red")
+        plt.text(len(loss), 1.6e-6, r"$10^{-6}$", ha="right", color="gray")
+        plt.xlim(0, len(loss))
+        plt.xlabel("gradient descent step")
+        plt.ylabel("loss (log scale)")
+        plt.grid(True)
+        plt.tight_layout()
+        plt.show()
+
+After the loop, ``plot_loss(history, l, target)`` draws the plot.
 
 .. figure:: /_static/tutorial_files/ik_loss.png
    :alt: Loss versus gradient descent step on a logarithmic scale, falling from about 10.7 at step 0 to about 1e-12 by step 1000 and passing 1e-6 at step 243.
    :align: center
    :width: 70%
 
-   Loss during gradient descent.
+   Figure 3: Loss during gradient descent.
 
 
 1.6 Checking with the Closed Form
@@ -335,7 +375,7 @@ This matches the result from gradient descent in 1.5. The same target also has a
    :alt: Three poses of a two-bone arm for the target (5, 5): the grey dashed arm shows the starting guess, while the two blue arms show the two solutions with the elbow on opposite sides of the shoulder-to-target line.
    :align: center
 
-   The starting guess and the two possible poses that reach the target.
+   Figure 4: The starting guess and the two possible poses that reach the target.
 
 
 Part 2: Learning the Bone Lengths
@@ -377,7 +417,7 @@ We use a learning rate of 0.02 and 500 steps. That is enough here. With a differ
         total: ℝ = 0.0
         for k: ℕ(count):
             d: ℝ[2] = hand(angs[k], guess, len(guess)) - obs[k]
-            total = total + sum(d * d)
+            total: ℝ = total + sum(d * d)
         return total
 
     angs: ℝ[4, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
@@ -391,7 +431,7 @@ We use a learning rate of 0.02 and 500 steps. That is enough here. With a differ
 
     for s: ℕ(length_steps):
         g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs, n_obs), l_fit)
-        l_fit = l_fit - η_l * g_fit
+        l_fit: ℝ[2] = l_fit - η_l * g_fit
 
     print(l_fit)
 
@@ -440,9 +480,9 @@ Full Code
     def hand(θ: ℝ[m], l: ℝ[m], n: ℕ): ℝ[2]:
         x, y, φ: ℝ = 0.0, 0.0, 0.0
         for i: ℕ(n):
-            φ = φ + θ[i]
-            x = x + l[i] * cos(φ)
-            y = y + l[i] * sin(φ)
+            φ: ℝ = φ + θ[i]
+            x: ℝ = x + l[i] * cos(φ)
+            y: ℝ = y + l[i] * sin(φ)
         return [x, y]
 
     # Squared distance from hand to target
@@ -451,7 +491,7 @@ Full Code
         return sum(d * d)
 
     l: ℝ[2] = [4.0, 4.0]
-    n_bones: ℕ = len(l)
+    n_bones: ℕ = 2
     reach: ℝ = sum(l)
 
     target: ℝ[2] = [5.0, 5.0]
@@ -474,7 +514,7 @@ Full Code
         history[i] = θ
         g: ℝ[2] = ∇(L(θ, l, n_bones, target), θ)
         gradients[i] = g
-        θ = θ - η * g
+        θ: ℝ[2] = θ - η * g
 
     print(θ)
     print(hand(θ, l, n_bones))
@@ -515,7 +555,7 @@ Full Code
         total: ℝ = 0.0
         for k: ℕ(count):
             d: ℝ[2] = hand(angs[k], guess, len(guess)) - obs[k]
-            total = total + sum(d * d)
+            total: ℝ = total + sum(d * d)
         return total
 
     angs: ℝ[4, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
@@ -529,7 +569,7 @@ Full Code
 
     for s: ℕ(length_steps):
         g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs, n_obs), l_fit)
-        l_fit = l_fit - η_l * g_fit
+        l_fit: ℝ[2] = l_fit - η_l * g_fit
 
     print(l_fit)
 
