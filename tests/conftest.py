@@ -95,6 +95,7 @@ def capture_output(src):
         run_phyk(src)
     return buf.getvalue()
 
+
 def cic_errors(src):
     """CIC elaboration errors of ``src``."""
     from physika.core.elab.elab import Elab
