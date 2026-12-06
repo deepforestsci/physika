@@ -47,7 +47,7 @@ def fit_loss(guess, angs, obs, count):
 
 # === Program ===
 l = torch.tensor([4.0, 4.0], device=DEVICE)
-n_bones = len(l)
+n_bones = 2
 reach = torch.sum(l if isinstance(l, torch.Tensor) else torch.tensor(float(l)))
 target = torch.tensor([5.0, 5.0], device=DEVICE)
 θ = torch.as_tensor(torch.tensor([0.1, 0.5], device=DEVICE)).requires_grad_(True).to(DEVICE)
