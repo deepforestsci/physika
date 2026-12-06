@@ -13,9 +13,9 @@
 def hand(θ: ℝ[m], l: ℝ[m], n: ℕ): ℝ[2]:
     x, y, φ: ℝ = 0.0, 0.0, 0.0
     for i: ℕ(n):
-        φ = φ + θ[i]
-        x = x + l[i] * cos(φ)
-        y = y + l[i] * sin(φ)
+        φ: ℝ = φ + θ[i]
+        x: ℝ = x + l[i] * cos(φ)
+        y: ℝ = y + l[i] * sin(φ)
     return [x, y]
 
 # Loss L(θ): squared distance from the hand to the target. d is the miss.
@@ -27,7 +27,7 @@ def L(θ: ℝ[m], l: ℝ[m], n: ℕ, target: ℝ[2]): ℝ:
 # Part 1: find the joint angles for a target
 # ------------------------------------------------------------
 l: ℝ[2] = [4.0, 4.0]                # bone lengths l1, l2
-n_bones: ℕ = len(l)
+n_bones: ℕ = 2
 reach: ℝ = sum(l)                   # farthest the hand can go
 
 target: ℝ[2] = [5.0, 5.0]           # (x, y), within reach
@@ -36,9 +36,7 @@ target: ℝ[2] = [5.0, 5.0]           # (x, y), within reach
 η: ℝ = 0.005                        # learning rate
 steps: ℕ = 1000                     # gradient descent steps
 
-# J is the 2 × 2 Jacobian of the hand. It has no type annotation on
-# purpose: the checker reports ∇ of a vector function with the shape
-# of θ, but at run time J is the matrix printed below.
+# J is the 2 × 2 Jacobian of the hand.
 J = ∇(hand(θ, l, n_bones), θ)
 print(J)
 
@@ -55,7 +53,7 @@ for i: ℕ(steps):
     history[i] = θ
     g: ℝ[2] = ∇(L(θ, l, n_bones, target), θ)
     gradients[i] = g
-    θ = θ - η * g
+    θ: ℝ[2] = θ - η * g
 
 print(θ)
 print(hand(θ, l, n_bones))
@@ -109,7 +107,7 @@ def fit_loss(guess: ℝ[m], angs: ℝ[p, 2], obs: ℝ[p, 2], count: ℕ): ℝ:
     total: ℝ = 0.0
     for k: ℕ(count):
         d: ℝ[2] = hand(angs[k], guess, len(guess)) - obs[k]
-        total = total + sum(d * d)
+        total: ℝ = total + sum(d * d)
     return total
 
 angs: ℝ[4, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
@@ -117,12 +115,12 @@ n_obs: ℕ = len(angs)
 l_true: ℝ[2] = l                    # true lengths, hidden from the fit
 obs: ℝ[n_obs, 2] = make_obs(angs, l_true, n_obs)
 
-l_fit: ℝ[2] = [3.0, 5.0]            # wrong starting guess
+l_fit: ℝ[2] = [3.0, 5.0]            # initial guess
 η_l: ℝ = 0.02                       # learning rate for the lengths
 length_steps: ℕ = 500
 
 for s: ℕ(length_steps):
     g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs, n_obs), l_fit)
-    l_fit = l_fit - η_l * g_fit
+    l_fit: ℝ[2] = l_fit - η_l * g_fit
 
 print(l_fit)
