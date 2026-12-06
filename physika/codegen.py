@@ -48,7 +48,7 @@ def solved_dim_lets(
     for name, term in resolved_bodies.items():
         _, fvar_names, local_decls = term[0], term[1], term[2]
         values = dict(local_decls)
-        lets = {}
+        lets: dict = {}
         func_def = unified_ast["functions"].get(name, {})
         for var_name, dims in introduced_dims(func_def).items():
             for dim in dims:
