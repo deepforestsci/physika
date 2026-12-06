@@ -95,7 +95,9 @@ def rk4_particle(c, radius, diffusivity, j_out, Δt):
     k4 = particle_rhs((c + (Δt * k3)), radius, diffusivity, j_out)
     return (c + ((Δt * (((k1 + (2.0 * k2)) + (2.0 * k3)) + k4)) / 6.0))
 
-def terminal_voltage(c_n, c_p, ε_s_p, current):
+def terminal_voltage(c_n, c_p, ε_s_p, current, m=None):
+    if m is None:
+        m = int(c_n.shape[0])
     c_ns = clip_concentration(c_n[int((nr - 1))], c_n_max)
     c_ps = clip_concentration(c_p[int((nr - 1))], c_p_max)
     θ_n = (c_ns / c_n_max)

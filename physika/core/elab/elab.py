@@ -482,8 +482,11 @@ def register_solved_program_vars(program: list, program_types: dict,
             continue
         free: list = []
         collect_fvars_rec(decl_type, free, set())
-        names = [fvar_ids.get(fid.id) for fid in free]
-        if any(n is None or n not in env.program_vars for n in names):
+        names = [
+            n for n in (fvar_ids.get(fid.id) for fid in free)
+            if n is not None and n in env.program_vars
+        ]
+        if len(names) != len(free):
             continue
         fvars = [FVar(fid) for fid in free]
         decl_type = instantiate(abstract_fvars(decl_type, fvars),
@@ -519,8 +522,9 @@ def close_telescope(cic_type: Expr, fvars: List[FVar], body: Expr) -> Expr:
     >>> closed.body, closed.binder_info
     (BVar(idx=0), <BinderInfo.IMPLICIT: 2>)
     """
-    binders = []
+    binders: List[ForallE] = []
     for _ in fvars:
+        assert isinstance(cic_type, ForallE), "close_telescope: not a ForallE"
         binders.append(cic_type)
         cic_type = cic_type.body
     # the innermost binder is BVar(0)
@@ -1144,7 +1148,8 @@ class Elab:
                     this_fvar = fvar_env.get("this")
                     body_fvar_env = fvar_env
                     if isinstance(this_fvar, FVar):
-                        fnames = struct_field_names(cname, self.state.env)
+                        fnames = struct_field_names(cname,
+                                                    self.state.env) or []
                         if fnames:
                             field_env = {
                                 fname: Proj(cname, idx, this_fvar)

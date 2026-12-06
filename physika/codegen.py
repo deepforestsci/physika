@@ -71,10 +71,10 @@ def class_size_lets(
         unified_ast: Dict[str, Any],
         cic_env: Optional[Environment]) -> Dict[str, Dict[str, list]]:
     """
-    Similar as ``solved_dim_lets`` but applied to class method. Class parameters
-    dimensions are available as dependent types, if succesfully verified.
-    Values are infered from unification (``n`` of a body field
-    ``some_var: ℝ[n, n]``) the method body uses.
+    Similar as ``solved_dim_lets`` but applied to class method. Class
+    parameters dimensions are available as dependent types, if
+    succesfully verified. Values are infered from unification (``n``
+    of a body field ``some_var: ℝ[n, n]``) the method body uses.
 
     Parameters
     ----------
@@ -315,9 +315,6 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
     code_lines.append("\n".join(imports))
     code_lines.append("")
 
-    # dims a body declaration introduces (``m`` in
-    # ``states: ℝ[2, m] = solver(θ)``) are bound to the values CIC solved
-    # them to, also when the body is generated from the AST
     func_dim_lets = solved_dim_lets(unified_ast, resolved_bodies, cic_env)
 
     # fall back to raw-AST codegen for functions instead that have statement
@@ -438,7 +435,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
                                        grad_target_vars,
                                        resolved_expr_code=resolved_expr_code,
                                        unit_env=unit_env,
-                                       func_sigs=func_sigs)
+                                       func_sigs=func_sigs,
+                                       solve_bindings=solve_bindings)
         if stmt_code:
             code_lines.append(stmt_code)
         update_unit_env(stmt, unit_env, func_sigs)

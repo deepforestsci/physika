@@ -165,7 +165,7 @@ step([1.0, 2.0])
         variable (``ℝ[2, timesteps + 1]``).
         """
         src = APPEND_TWO.replace("def two(k: ℕ): ℝ[2, k+1]:",
-                                     "def two(): ℝ[2, timesteps + 1]:")
+                                 "def two(): ℝ[2, timesteps + 1]:")
         src = src.replace("for i:ℕ(k):", "for i:ℕ(timesteps):")
         src += "timesteps: ℕ = 3\n"
         result = Elab(mk_builtin_env()).elaborate(parse_source_to_ast(src))

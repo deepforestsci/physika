@@ -33,13 +33,15 @@ def append(x, var):
             results[int(i)] = var
     return results
 
-def central_difference(u, j):
-    return (((u[int((j - 1))] - (2 * u[int(j)])) + u[int((j + 1))]) / (Δx ** 2))
+def central_difference(u, j, m=None):
+    if m is None:
+        m = int(u.shape[0])
+    return (((u[int((j - 1))] - (float(2) * u[int(j)])) + u[int((j + 1))]) / (Δx ** 2))
 
 def helmholtz_equation(u, j, k, m=None):
     if m is None:
         m = int(u.shape[0])
-    return (central_difference(u, j) + ((k ** 2) * u[int(j)]))
+    return (central_difference(u, j, m) + ((k ** 2) * u[int(j)]))
 
 def get_row_coeffs(j, k):
     e_left = zero_1d_array((n + 1))
