@@ -9,7 +9,7 @@ class UndirectedGraph():
     def degree(u: ℝ) → ℝ:
         m: ℝ[n, n] = adjacency
         r: ℝ[n] = m[u]
-        return sum(r)
+        return ∑(r)
     def sq_degree_sum(s: ℝ) → ℝ:
         m: ℝ[n, n] = adjacency
         # k: ℕ = n
@@ -25,7 +25,6 @@ class UndirectedGraph():
         return m[u]
     def add_weighted_edge(u: ℕ, v: ℕ, w: ℝ):
         m: ℝ[n, n] = adjacency
-        # k: ℕ = n
         new_adj: ℝ[n, n] = for a : ℕ(n) → for b : ℕ(n) → m[a, b]
         new_adj[u, v] = w
         new_adj[v, u] = w
@@ -35,7 +34,6 @@ class UndirectedGraph():
     def grow_adjacency(new_n: ℕ) → ℝ[new_n, new_n]:
         old: ℝ[n, n] = adjacency
         result: ℝ[new_n, new_n] = for a : ℕ(new_n) → for b : ℕ(new_n) → (a + b) * 0.0
-        # m: ℝ = n
         for a : ℕ(n):
             for b : ℕ(n):
                 result[a, b] = old[a, b]

@@ -23,7 +23,7 @@ def solved_dim_lets(
         cic_env: Optional[Environment]) -> Dict[str, Dict[str, list]]:
     """
     CIC verified functions where a dependent type (dimension) is used from a
-    variabe (not argument) is binded using let to the unified valued solved
+    variable (not argument) is binded using let to the unified valued solved
     during CIC unification.
 
     Parameters

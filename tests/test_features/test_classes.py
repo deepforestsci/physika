@@ -12,6 +12,7 @@ from tests.conftest import exec_phyk, capture_output, type_errors
 import torch
 from tests.test_codegen import parse_source_to_ast
 from physika.codegen import from_ast_to_torch
+from tests.conftest import cic_errors
 
 
 def make_method(name="ke", params=None, body=None, statements=None):
@@ -754,11 +755,11 @@ class Layer:
     W : ℝ[m, n]
     b : ℝ[m]
     def row_sums(): ℝ[m]:
-        return for i : ℕ(m) → sum(this.W[i])
+        return for i : ℕ(m) → ∑(this.W[i])
     def size(): ℝ:
         return m * n * 1.0
     def dot_row(x: ℝ[n]): ℝ:
-        return sum(this.W[0] * x)
+        return ∑(this.W[0] * x)
     def scale(x: ℝ[k], s: ℝ): ℝ[k]:
         return x * s
 
@@ -768,14 +769,6 @@ size: ℝ = L.size()
 d: ℝ = L.dot_row([1.0, 1.0, 1.0])
 sc: ℝ[2] = L.scale([1.0, 2.0], 3.0)
 """
-
-
-def cic_errors(src):
-    """CIC elaboration errors of ``src``."""
-    from physika.core.elab.elab import Elab
-    from physika.core.inductive import mk_builtin_env
-    return Elab(mk_builtin_env()).elaborate(
-        parse_source_to_ast(src))["errors"]  # noqa: E501
 
 
 class TestDependentMethods:
