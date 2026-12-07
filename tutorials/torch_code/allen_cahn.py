@@ -22,6 +22,8 @@ def semi_implicit_step(eta, eps):
 
 def solver(eps):
     eta = ic
+    m = Nx
+    n = Nx
     for s in range(int(0), int(num_steps)):
         eta = semi_implicit_step(eta, eps)
     return eta

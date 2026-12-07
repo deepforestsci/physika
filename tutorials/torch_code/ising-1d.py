@@ -47,6 +47,7 @@ class MeanFieldIsing(nn.Module):
 
     def loss(self, spins, log_prob, J, h, β, size):
         this = self
+        n = int(spins.shape[0])
         spins = torch.as_tensor(spins, device=DEVICE).float()
         log_prob = torch.as_tensor(log_prob, device=DEVICE).float()
         J = torch.as_tensor(J, device=DEVICE).float()

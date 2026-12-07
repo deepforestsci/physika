@@ -1,11 +1,14 @@
 from typing import Dict, Optional, Set, Any
-from physika.core.torch_lowering import lower_expr, body_mutates_in_place
+from physika.core.torch_lowering import (lower, lower_expr,
+                                         body_mutates_in_place)
 from physika.core.environment import Environment
-from physika.core.expr import FVarId
+from physika.core.expr import FVar, FVarId, Proj
+from physika.core.elab.dim_typespec import struct_field_names
 from physika.utils.ast_utils import (ast_uses_solve, ast_uses_func,
                                      collect_grad_targets, generate_function,
                                      generate_statement, ast_uses_sympy,
-                                     ast_to_torch_expr)
+                                     ast_to_torch_expr, introduced_dims,
+                                     local_assigned_names, var_names_used)
 from physika.features.classes import generate_class
 from physika.elf import REGISTRY
 from physika.units import update_unit_env
@@ -13,6 +16,100 @@ from physika.units import update_unit_env
 # fallback to ast codegen
 AST_CODEGEN_STMT_TAGS = ("body_for", "body_for_range", "body_for_accum",
                          "body_if_else", "body_if_else_return")
+
+
+def solved_dim_lets(
+        unified_ast: Dict[str, Any], resolved_bodies: Optional[Dict[str, Any]],
+        cic_env: Optional[Environment]) -> Dict[str, Dict[str, list]]:
+    """
+    CIC verified functions where a dependent type (dimension) is used from a
+    variable (not argument) is binded using let to the unified valued solved
+    during CIC unification.
+
+    Parameters
+    ----------
+    unified_ast : Dict[str, Any]
+        AST that contains all program information.
+    resolved_bodies : Dict[str, Any], optional
+        Verified bodies from CIC elaboration, whose local declarations
+        contains the solved dims.
+    cic_env : Environment, optional
+        Environment the bodies were checked.
+
+    Example
+    -------
+    >>> from physika.codegen import solved_dim_lets
+    >>> solved_dim_lets({"functions": {}}, None, None)
+    {}
+    """
+    if not resolved_bodies or cic_env is None:
+        return {}
+    func_dim_lets = {}
+    for name, term in resolved_bodies.items():
+        _, fvar_names, local_decls = term[0], term[1], term[2]
+        values = dict(local_decls)
+        lets: dict = {}
+        func_def = unified_ast["functions"].get(name, {})
+        for var_name, dims in introduced_dims(func_def).items():
+            for dim in dims:
+                if dim not in values:
+                    continue
+                try:
+                    src = lower(values[dim], fvar_names, cic_env,
+                                set(resolved_bodies))
+                except NotImplementedError:
+                    continue
+                if src != dim:
+                    # a top level variable of the same name needs no let
+                    lets.setdefault(var_name, []).append(f"{dim} = {src}")
+        if lets:
+            func_dim_lets[name] = lets
+    return func_dim_lets
+
+
+def class_size_lets(
+        unified_ast: Dict[str, Any],
+        cic_env: Optional[Environment]) -> Dict[str, Dict[str, list]]:
+    """
+    Similar as ``solved_dim_lets`` but applied to class method. Class
+    parameters dimensions are available as dependent types, if
+    succesfully verified. Values are infered from unification (``n``
+    of a body field ``some_var: ℝ[n, n]``) the method body uses.
+
+    Parameters
+    ----------
+    unified_ast : Dict[str, Any]
+        AST that contains all program information.
+    cic_env : Environment, optional
+        Environment the classes were registered in.
+
+    Example
+    -------
+    >>> from physika.codegen import class_size_lets
+    >>> class_size_lets({"classes": {}}, None)
+    {}
+    """
+    if cic_env is None:
+        return {}
+    this = FVar(FVarId("this"))
+    lets: Dict[str, Dict[str, list]] = {}
+    for cname, class_def in unified_ast.get("classes", {}).items():
+        sizes = cic_env.struct_size_fields.get(cname, {})
+        fnames = struct_field_names(cname, cic_env) or []
+        for method in class_def.get("methods", []):
+            statements = method.get("statements", [])
+            used = (var_names_used([statements, method.get("body")]) -
+                    {p[0]
+                     for p in method.get("params", [])} -
+                    local_assigned_names(statements))
+            method_lets = [
+                f"{d} = " + lower(Proj(cname, fnames.index(d), this),
+                                  {this.id: "self"}, cic_env, ())
+                for d in sizes if d in used and d in fnames
+            ]
+            if method_lets:
+                lets.setdefault(cname, {})[method["name"]] = method_lets
+    return lets
 
 
 def from_ast_to_torch(unified_ast: Dict[str, Any],
@@ -218,6 +315,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
     code_lines.append("\n".join(imports))
     code_lines.append("")
 
+    func_dim_lets = solved_dim_lets(unified_ast, resolved_bodies, cic_env)
+
     # fall back to raw-AST codegen for functions instead that have statement
     # reassignemnts in their bodies
     if resolved_bodies:
@@ -263,13 +362,16 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
                 fn_code = generate_function(name,
                                             func_def,
                                             resolved=resolved,
-                                            resolved_names=resolved_names)
+                                            resolved_names=resolved_names,
+                                            dim_lets=func_dim_lets.get(name))
             except Exception as e:
                 # Body is CIC verified but torch lowering failed
                 # fall back to the raw-AST codegen
                 if resolved is not None:
                     print(f"  (CIC: lowering 'def {name}' failed ({e}); ")
-                fn_code = generate_function(name, func_def)
+                fn_code = generate_function(name,
+                                            func_def,
+                                            dim_lets=func_dim_lets.get(name))
             code_lines.append(fn_code)
             code_lines.append("")
 
@@ -285,11 +387,15 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
              dim_rename) in (resolved_methods or {}).items()
         }
         code_lines.append("# === Classes ===")
+        method_dim_lets = class_size_lets(unified_ast, cic_env)
         for name, class_def in unified_ast["classes"].items():
             if REGISTRY.features != []:
                 node = ("class_def", name, class_def)
                 class_code = REGISTRY.dispatch_forward(
-                    "class_def", node, to_expr=ast_to_torch_expr)
+                    "class_def",
+                    node,
+                    to_expr=ast_to_torch_expr,
+                    method_dim_lets=method_dim_lets.get(name))
                 assert class_code is not None
                 code_lines.append(class_code)
             else:
@@ -297,7 +403,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
                     generate_class(name,
                                    class_def,
                                    resolved_methods=resolved_methods_with_env,
-                                   resolved_names=resolved_names))
+                                   resolved_names=resolved_names,
+                                   method_dim_lets=method_dim_lets.get(name)))
             code_lines.append("")
 
     # Generate program statements

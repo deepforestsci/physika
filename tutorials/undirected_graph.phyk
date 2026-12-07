@@ -1,61 +1,45 @@
-def get_sum_of_1d_array(x: ℝ[m]): ℝ:
-    total: ℝ = 0
-    for i:
-        total += x[i]
-    return total
-
-def get_2d_array_num_rows(x: R[m, n]): ℝ:
-    total: ℝ = 0
-    temp: ℝ = 0
-    for i:
-        temp = x[i]
-        total += 1
-    return total
-
 class UndirectedGraph():
     adjacency: ℝ[n, n]
-    def num_vertices() → ℝ:
-        return get_2d_array_num_rows(this.adjacency) * 1.0
-    def has_edge(u: ℝ, v: ℝ) → ℝ:
-        m: ℝ[n, n] = this.adjacency
+    def num_vertices() → ℕ:
+        return n
+    def has_edge(u: ℕ, v: ℕ) → ℝ:
+        m: ℝ[n, n] = adjacency
         r: ℝ[n] = m[u]
         return r[v]
     def degree(u: ℝ) → ℝ:
-        m: ℝ[n, n] = this.adjacency
+        m: ℝ[n, n] = adjacency
         r: ℝ[n] = m[u]
-        return get_sum_of_1d_array(r)
+        return ∑(r)
     def sq_degree_sum(s: ℝ) → ℝ:
-        m: ℝ[n, n] = this.adjacency
-        k: R = get_2d_array_num_rows(m)
+        m: ℝ[n, n] = adjacency
+        # k: ℕ = n
         acc: ℝ = 0
-        for i : ℕ(k):
+        for i : ℕ(n):
             d: ℝ = 0
-            for j : ℕ(k):
+            for j : ℕ(n):
                 d += s * m[i, j]
             acc += d * d
         return acc
-    def neighbors(u: ℝ) → ℝ[n]:
-        m: ℝ[n, n] = this.adjacency
+    def neighbors(u: ℕ) → ℝ[n]:
+        m: ℝ[n, n] = adjacency
         return m[u]
-    def add_weighted_edge(u: ℝ, v: ℝ, w: ℝ):
-        m: ℝ[n, n] = this.adjacency
-        k: R = get_2d_array_num_rows(m)
-        new_adj: ℝ[n, n] = for a : ℕ(k) → for b : ℕ(k) → m[a, b]
+    def add_weighted_edge(u: ℕ, v: ℕ, w: ℝ):
+        m: ℝ[n, n] = adjacency
+        new_adj: ℝ[n, n] = for a : ℕ(n) → for b : ℕ(n) → m[a, b]
         new_adj[u, v] = w
         new_adj[v, u] = w
-        this.adjacency = new_adj
-    def add_edge(u: ℝ, v: ℝ):
-        this.add_weighted_edge(u, v, 1.0)
+        adjacency = new_adj
+    def add_edge(u: ℕ, v: ℕ):
+        add_weighted_edge(u, v, 1.0)
     def grow_adjacency(new_n: ℕ) → ℝ[new_n, new_n]:
-        old: ℝ[n, n] = this.adjacency
+        old: ℝ[n, n] = adjacency
         result: ℝ[new_n, new_n] = for a : ℕ(new_n) → for b : ℕ(new_n) → (a + b) * 0.0
-        m: R = get_2d_array_num_rows(old)
-        for a : ℕ(m):
-            for b : ℕ(m):
+        for a : ℕ(n):
+            for b : ℕ(n):
                 result[a, b] = old[a, b]
         return result
     def add_vertex(new_n: ℕ):
-        this.adjacency = this.grow_adjacency(new_n)
+        adjacency = grow_adjacency(new_n)
 
 def empty_graph(n_vertices: ℕ): UndirectedGraph:
     z: ℝ[n_vertices, n_vertices] = for a : ℕ(n_vertices) → for b : ℕ(n_vertices) → (a + b) * 0.0
@@ -67,22 +51,22 @@ n0: ℕ = 3
 g: UndirectedGraph = empty_graph(n0)
 g.num_vertices()
 
-g.add_edge(0.0, 1.0)
-g.add_edge(1.0, 2.0)
+g.add_edge(0, 1)
+g.add_edge(1, 2)
 
-g.neighbors(1.0)
+g.neighbors(1)
 g.degree(1.0)
-g.has_edge(0.0, 2.0)
+g.has_edge(0, 2)
 
 n3: ℕ = 4
 g.add_vertex(n3)
-g.add_edge(2.0, 3.0)
+g.add_edge(2, 3)
 g.degree(3.0)
 
 wg: UndirectedGraph = empty_graph(3)
-wg.add_weighted_edge(0.0, 1.0, 2.0)
-wg.add_weighted_edge(1.0, 2.0, 3.0)
+wg.add_weighted_edge(0, 1, 2.0)
+wg.add_weighted_edge(1, 2, 3.0)
 
 s0: ℝ = 1.0
 wg.sq_degree_sum(s0)
-grad(wg.sq_degree_sum(s0), s0)
+∇(wg.sq_degree_sum(s0), s0)

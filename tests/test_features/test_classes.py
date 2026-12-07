@@ -12,6 +12,7 @@ from tests.conftest import exec_phyk, capture_output, type_errors
 import torch
 from tests.test_codegen import parse_source_to_ast
 from physika.codegen import from_ast_to_torch
+from tests.conftest import cic_errors
 
 
 def make_method(name="ke", params=None, body=None, statements=None):
@@ -747,6 +748,57 @@ class TestPhysikaClass:
 
         result_loop = ns()["obj_B"].access_memeber_in_loop()
         assert float(result_loop) == 3.0
+
+
+dependent_class_src = """
+class Layer:
+    W : ℝ[m, n]
+    b : ℝ[m]
+    def row_sums(): ℝ[m]:
+        return for i : ℕ(m) → ∑(this.W[i])
+    def size(): ℝ:
+        return m * n * 1.0
+    def dot_row(x: ℝ[n]): ℝ:
+        return ∑(this.W[0] * x)
+    def scale(x: ℝ[k], s: ℝ): ℝ[k]:
+        return x * s
+
+L = Layer([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [1.0, 2.0])
+rows: ℝ[2] = L.row_sums()
+size: ℝ = L.size()
+d: ℝ = L.dot_row([1.0, 1.0, 1.0])
+sc: ℝ[2] = L.scale([1.0, 2.0], 3.0)
+"""
+
+
+class TestDependentMethods:
+    """
+    Methods typed with the class's dim vars (``W : ℝ[m, n]``), verified by
+    CIC and run with the dims read from the fields.
+    """
+
+    def test_methods_verified_and_run(self):
+        assert cic_errors(dependent_class_src) == []
+        ns_dep: dict = {}
+        exec(
+            from_ast_to_torch(parse_source_to_ast(dependent_class_src),
+                              print_code=False), ns_dep)
+        assert torch.equal(ns_dep["rows"], torch.tensor([6.0, 15.0]))
+        assert float(ns_dep["size"]) == 6.0
+        assert float(ns_dep["d"]) == 6.0
+        assert torch.equal(ns_dep["sc"], torch.tensor([3.0, 6.0]))
+
+    def test_wrong_shapes_are_rejected(self):
+        """The class's ``n`` (3 here) is the length a method takes, and
+        fields must agree on ``m``."""
+        src = dependent_class_src + """
+bad_arg: ℝ = L.dot_row([1.0, 1.0])
+H = Layer([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [1.0, 2.0, 3.0])
+"""
+        errors = cic_errors(src)
+        assert any("'Layer.dot_row': expected ℝ[3] but got ℝ[2]" in e
+                   for e in errors)
+        assert any("'Layer': expected ℝ[2] but got ℝ[3]" in e for e in errors)
 
 
 nn_modulelist_src = """

@@ -94,3 +94,12 @@ def capture_output(src):
     with redirect_stdout(buf):
         run_phyk(src)
     return buf.getvalue()
+
+
+def cic_errors(src):
+    """CIC elaboration errors of ``src``."""
+    from physika.core.elab.elab import Elab
+    from physika.core.inductive import mk_builtin_env
+    from tests.test_codegen import parse_source_to_ast
+    return Elab(mk_builtin_env()).elaborate(
+        parse_source_to_ast(src))["errors"]  # noqa: E501
