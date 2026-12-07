@@ -1061,3 +1061,19 @@ def detach_grad(x):
     True
     """
     return x.detach().requires_grad_(True)
+
+
+def to_stack(x):
+    return torch.stack(x)
+
+
+def torch_real(x):
+    return torch.real(x)
+
+
+def unsqueeze(x, dim=None):
+    return torch.unsqueeze(x, dim)
+
+
+def ones(*shape):
+    return torch.ones(shape)
