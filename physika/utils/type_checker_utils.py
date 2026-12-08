@@ -1077,10 +1077,10 @@ def type_promotion(t1: TScalar, t2: TScalar) -> TScalar:
         T_REAL: 1,
         T_COMPLEX: 2,
     }
-    p1 = priority.get(t1, -1)
-    p2 = priority.get(t2, -1)
+    if t1 not in priority or t2 not in priority:
+        return None
 
-    return t1 if p1 >= p2 else t2
+    return t1 if priority[t1] >= priority[t2] else t2
 
 
 def broadcast_op(t1: Optional[Type], t2: Optional[Type]) -> Optional[Type]:
