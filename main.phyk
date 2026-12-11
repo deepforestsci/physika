@@ -1,0 +1,152 @@
+from s2cnn.wigner_d import wigner_D
+from s2cnn.s2_ft import s2_rft, setup_s2_ft
+from s2cnn.s2_mm import s2_mm
+
+from s2cnn.s2_fft import s2_fft
+from s2cnn.so3_fft import so3_rifft
+
+from rand import uniform_4d_array, rand_3d_array, uniform_5d_array, rand_2d_array, uniform_3d_array
+from s2cnn.S3 import quadrature_weights
+
+from s2cnn.so3_fft import so3_rfft
+from s2cnn.so3_ft import so3_rft
+from s2cnn.so3_mm import so3_mm
+
+
+from s2cnn.s2_conv import S2Convolution
+from s2cnn.so3_conv import SO3Convolution
+
+from s2cnn.so3_integrate import so3_integrate
+from s2cnn.s2_grid import s2_near_identity_grid
+from s2cnn.so3_grid import so3_near_identity_grid
+
+from s2cnn.linear import Linear
+from s2cnn.activation import relu4d, relu5d
+
+def softmax(x: ℝ[1, 10]): ℝ[1, 10]:
+    x_max = max(x[0])
+    e = exp(x - x_max)
+    s = sum(e[0])
+    return e / s
+
+def ccross_entropy(probs: ℝ[1, M], label: ℝ): R:
+    l = -log(probs[0, label])
+    return l
+
+def cross_entropy(logits: ℝ[1, 10], label: ℝ): R:
+    m = max(logits[0])
+    e = exp(logits - m)
+    s = sum(e[0])
+    l = -logits[0, label] + m + log(s)
+    return l
+
+class S2Convnet:
+    conv1: S2Convolution
+    conv2: SO3Convolution
+    out_layer: Linear
+    def λ(x: ℝ[B,1,60,60]) → ℝ[B,10]:
+        x = conv1(x)
+        x = relu5d(x)
+        x = conv2(x)
+        x = relu5d(x)
+        x = so3_integrate(x)
+        x = out_layer(x)
+        return x
+    def train(x: ℝ[1, 1, 28, 28], y: ℝ, lr: R, epochs: N): R:
+        loss: R = 0.0
+        for i:N(epochs):
+            fwd = this(x)
+            loss = cross_entropy(fwd, y)
+            print(loss)
+            gd = ∇(loss, this.learnable_params)
+            print(gd[9])
+            this.update_params(lr, gd)
+            print(this.out_layer.weight[1])
+        return loss
+    def update_params(lr: R, gd: list):
+        this.conv1.update_params(lr, gd[1], gd[3])
+        this.conv2.update_params(lr, gd[5], gd[7])
+        this.out_layer.update_params(lr, gd[8], gd[9])
+
+
+b_in: N = 30
+b_l1: N = 10
+b_l2: N = 6
+
+f1: N = 20
+f2: N = 40
+f_output: N = 10
+
+π: R = 3.141592653589793
+
+grid_s2 = s2_near_identity_grid(π / 8, 8, 3)
+grid_so3 = so3_near_identity_grid(
+    π / 8,
+    2.0 * π,
+    8, 3, 8
+)
+
+m1: N = 8 * 3
+m2: N = 8 * 3 * 8
+
+kernel1: ℝ[1,f1,m1] = uniform_3d_array(1, f1, m1, -1.0, 1.0)
+bias1: ℝ[1,f1,1,1,1] = zeros(1,f1,1,1,1)
+
+scaling1: R = 1.0 / sqrt(
+    m1 * 1 * (b_l1 ** 4) / (b_in ** 2)
+)
+
+kernel2: ℝ[f1,f2,m2] = uniform_3d_array(f1, f2, m2, -1.0, 1.0)
+bias2: ℝ[1,f2,1,1,1] = zeros(1,f2,1,1,1)
+
+scaling2: R = 1.0 / sqrt(
+    m2 * f1 * (b_l2 ** 3) / (b_l1 ** 3)
+)
+
+conv1 = S2Convolution(
+    1, f1, b_in, b_l1,
+    grid_s2, kernel1, scaling1, bias1
+)
+
+conv2 = SO3Convolution(
+    f1, f2, b_l1, b_l2,
+    grid_so3, kernel2, scaling2, bias2
+)
+
+weight: ℝ[40,10] = rand_2d_array(40, 10, 0.1)
+bias: ℝ[1,10] = zeros(1,10)
+
+out_layer = Linear(weight, bias)
+model = S2Convnet(conv1, conv2, out_layer)
+
+
+x: ℝ[1,1,28,28] = uniform_4d_array(
+    1, 1, 28, 28, 0.0, 1.0
+)
+#y = model(x)
+#print(size(y))
+
+
+
+dataset = create_spherical_mnist(80, 10)
+
+train_data = dataset[0]
+test_data = dataset[1]
+
+train_X: ℝ[N, 1, 28, 28] = train_data[0]
+train_y: ℝ[N] = train_data[1]
+
+test_X: ℝ[M, 1, 28, 28] = test_data[0]
+test_y: ℝ[M] = test_data[1]
+
+
+x: ℝ[1, 1, 28, 28] = unsqueeze(train_X[1], 0)
+y: R= train_y[1]
+
+#output = model(x)
+#print(output)
+#print(size(output)) 
+
+epochs: N = 5
+model.train(x, y, 0.0001, epochs)
+

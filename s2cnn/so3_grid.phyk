@@ -1,0 +1,30 @@
+
+def arange(start: N, end: ℕ): ℝ[n]:
+    arr: ℝ[n] = for i: ℕ(start, end) → i
+    return arr
+
+
+
+def so3_near_identity_grid(max_beta: R,max_gamma: R,n_alpha: N,n_beta: N,n_gamma: N): ℝ[m,3]:
+    π: R = 3.141592653589793
+    beta = arange(1, n_beta+1) * max_beta / n_beta
+    alpha = arange(0, n_alpha) * (2.0*π/n_alpha)
+    gamma = arange(0, n_gamma) * (2.0*max_gamma/(n_gamma-1)) - max_gamma
+    grid: ℝ[n,3] = zeros(n_alpha*n_beta*n_gamma, 3)
+    for i:N(n_beta):
+        for j:N(n_alpha):
+            for k:N(n_gamma):
+                index = i*n_alpha*n_gamma + j*n_gamma + k
+                grid[index,0] = beta[i]
+                grid[index,1] = alpha[j]
+                grid[index,2] = gamma[k] - alpha[j]
+    return grid
+
+
+#π: R = 3.141592653589793
+#max_beta = π/8
+#max_gamma = 2*π
+#n_alpha = 8
+#n_beta = 3
+#n_gamma = 8
+#so3_near_identity_grid(max_beta, max_gamma, n_alpha, n_beta, n_gamma)
