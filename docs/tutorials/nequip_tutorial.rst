@@ -301,7 +301,7 @@ The figure shows the 8 functions of NequIP-OAM-S with the trained frequencies.
 Spherical Harmonics
 ~~~~~~~~~~~~~~~~~~~
 
-The model uses :math:`\ell_{max} = 1`, so we only need :math:`Y_0 = 1` and :math:`Y_1`. With the normalization used by e3nn, :math:`Y_1` is :math:`\sqrt{3}` times the unit vector [e3nn]_.
+The model uses :math:`\ell_{max} = 1`, so we only need :math:`Y_0 = 1` and :math:`Y_1`. With the normalization used by e3nn, :math:`Y_1` is :math:`\sqrt{3}` times the unit vector [Geiger2022]_.
 
 
 .. code-block:: text
@@ -1184,6 +1184,6 @@ References
 
 .. [ZBL1985] Ziegler, J. F., Biersack, J. P., & Littmark, U. (1985). *The Stopping and Range of Ions in Solids*. Pergamon Press.
 
-.. [e3nn] Geiger, M., & Smidt, T. (2022). *e3nn: Euclidean Neural Networks*. arXiv:2207.09453. https://arxiv.org/abs/2207.09453
+.. [Geiger2022] Geiger, M., & Smidt, T. (2022). *e3nn: Euclidean Neural Networks*. arXiv:2207.09453. https://arxiv.org/abs/2207.09453
 
 .. [e3nnCourse] MolSSI AI. *e3nn-course: Equivariant Neural Networks for Molecules and Materials*. MIT License. https://github.com/molssi-ai/e3nn-course
