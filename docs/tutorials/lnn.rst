@@ -106,35 +106,48 @@ add this below python function in ``physika/runtime.py`` file:
 LNN class
 ---------
 
-Equation :math:`\eqref{lagrangian_final_form}` is the final form which we got from euler lagrangian equation :math:`\eqref{euler_lagrangian_equation}`,
-to make it simple we can use a Hessian term :math:`H` as:
+Equation :math:`\eqref{lagrangian_final_form}` is the final form which we got from euler lagrangian
+equation :math:`\eqref{euler_lagrangian_equation}`. Since :math:`\ddot{q}` is the unknown we want,
+we solve it by inverting the matrix of second derivatives with respect to :math:`\dot{q}`:
 
 .. math::
 
-    H_{\dot{q}\dot{q}}\ddot{q}
+    \ddot{q}
     =
-    \nabla_q \mathcal{L}
+    \left(\frac{\partial^2 \mathcal{L}}{\partial \dot{q}\,\partial \dot{q}}\right)^{-1}
+    \left[
+    \frac{\partial \mathcal{L}}{\partial q}
     -
-    H_{q\dot{q}}^{T}\dot{q}
+    \frac{\partial^2 \mathcal{L}}{\partial \dot{q}\,\partial q}\dot{q}
+    \right]
 
 
-where,
+
+
+
+
+LNN class
+---------
+
+Equation :math:`\eqref{lagrangian_final_form}` is the final form which we got from euler lagrangian
+equation :math:`\eqref{euler_lagrangian_equation}`. It is linear in the unknown :math:`\ddot{q}`,
+so it has the standard form :math:`Ax = b` with
+
 
 .. math::
 
-    H_{\dot{q}\dot{q}}
+    \underbrace{\frac{\partial^2 \mathcal{L}}{\partial \dot{q}^2}}_{A}
+    \;
+    \underbrace{\ddot{q}}_{x}
     =
-    \frac{\partial^2 \mathcal{L}}
-    {\partial \dot{q}\,\partial \dot{q}}
+    \underbrace{
+    \frac{\partial \mathcal{L}}{\partial q}
+    -
+    \frac{\partial^2 \mathcal{L}}{\partial \dot{q}\,\partial q}\dot{q}
+    }_{b}
 
-.. math::
 
-    H_{q\dot{q}}
-    =
-    \frac{\partial^2 \mathcal{L}}
-    {\partial q\,\partial \dot{q}}
-
-To build a LNN class, we can model the Lagrangian :math:`L` by a neural network:
+We can solve this using linear solver to obtain the :math:`\ddot{q}`, To build a LNN class, we can model the Lagrangian :math:`L` by a neural network:
 
 .. math::
 
@@ -149,25 +162,19 @@ We can define it in physika as:
     class LNN(W1: ℝ[H, I], b1: ℝ[H, 1], W2: ℝ[1, H], b2: ℝ):
         def λ(x: ℝ[I, 1]) → ℝ[d]:
             d: ℕ = I / 2
-            L: ℝ[1, 1] = W2 @ softplus(W1 @ x + b1) + b2
-            dL: ℝ[I, 1] = grad(L, x)
-            hessian: ℝ[I, I] = zeros(I, I)
+            𝘓: ℝ[1, 1] = W2 @ softplus(W1 @ x + b1) + b2
+            ∂𝘓⁄∂x: ℝ[I, 1] = ∇(𝘓, x)
+            ∂²𝘓⁄∂x²: ℝ[I, I] = zeros(I, I)
             for i:ℕ(I):
-                row: ℝ[1, I] = transpose(grad(dL[i], x), 0, 1)
-                hessian[i, :] = row
-            H_dq_dq: ℝ[d, d] = hessian[d:I, d:I]
-            H_q_dq: ℝ[d, d] = hessian[0:d, d:I]
-            dL_dq = squeeze(dL[0:d], 1)
-            qdot = squeeze(x[d:I], 1)
-            b: ℝ[d] = dL_dq - transpose(H_q_dq, 0, 1) @ qdot
-            q_ddot: ℝ[d] = gaussian_solve(H_dq_dq, b)
-            return q_ddot
-
-Here, :math:`L` the scalar value predicted by neural network, :math:`dL` calculates gradients w.r.t input state :math:`x`
-after that we build hessian matrix where, 
-``H_dq_dq`` is represents :math:`H_{\dot{q}\dot{q}}` term and ``H_q_dq`` represents :math:`H_{q\dot{q}}`.
-Finally we calculate :math:`q_ddot` acceleartion value using gaussian solve function.
-
+                ∂²𝘓⁄∂x∂xᵢ = ∇(∂𝘓⁄∂x[i], x)
+                ∂²𝘓⁄∂x²[i, :] = ∂²𝘓⁄∂x∂xᵢᵀ
+            ∂²𝘓⁄∂q̇²: ℝ[d, d] = ∂²𝘓⁄∂x²[d:I, d:I]
+            ∂²𝘓⁄∂q∂q̇: ℝ[d, d] = ∂²𝘓⁄∂x²[0:d, d:I]
+            ∂𝘓⁄∂q = squeeze(∂𝘓⁄∂x[0:d], 1)
+            q̇ = squeeze(x[d:I], 1)
+            b: ℝ[d] = ∂𝘓⁄∂q - ∂²𝘓⁄∂q∂q̇ᵀ @ q̇
+            q̈: ℝ[d] = gaussian_solve(∂²𝘓⁄∂q̇², b)
+            return q̈
 
 
 We can write a training loop inside ``LNN`` class as:
@@ -187,7 +194,7 @@ We can write a training loop inside ``LNN`` class as:
                 pred = this(x)
                 loss = mse_loss(pred, true_qddot)
                 epoch_loss += loss
-                learnable_grads = grad(loss, this.learnable_params)
+                learnable_grads = ∇(loss, this.learnable_params)
                 this.update_params(lr, learnable_grads)
             epoch_loss = epoch_loss / train_dataset_len
             print(epoch_loss)
@@ -332,19 +339,19 @@ Full code
     class LNN(W1: ℝ[H, I], b1: ℝ[H, 1], W2: ℝ[1, H], b2: ℝ):
         def λ(x: ℝ[I, 1]) → ℝ[d]:
             d: ℕ = I / 2
-            L: ℝ[1, 1] = W2 @ softplus(W1 @ x + b1) + b2
-            dL: ℝ[I, 1] = grad(L, x)
-            hessian: ℝ[I, I] = zeros(I, I)
+            𝘓: ℝ[1, 1] = W2 @ softplus(W1 @ x + b1) + b2
+            ∂𝘓⁄∂x: ℝ[I, 1] = ∇(𝘓, x)
+            ∂²𝘓⁄∂x²: ℝ[I, I] = zeros(I, I)
             for i:ℕ(I):
-                row: ℝ[1, I] = transpose(grad(dL[i], x), 0, 1)
-                hessian[i, :] = row
-            H_dq_dq: ℝ[d, d] = hessian[d:I, d:I]
-            H_q_dq: ℝ[d, d] = hessian[0:d, d:I]
-            dL_dq = squeeze(dL[0:d], 1)
-            qdot = squeeze(x[d:I], 1)
-            b: ℝ[d] = dL_dq - transpose(H_q_dq, 0, 1) @ qdot
-            q_ddot: ℝ[d] = gaussian_solve(H_dq_dq, b)
-            return q_ddot
+                ∂²𝘓⁄∂x∂xᵢ = ∇(∂𝘓⁄∂x[i], x)
+                ∂²𝘓⁄∂x²[i, :] = ∂²𝘓⁄∂x∂xᵢᵀ
+            ∂²𝘓⁄∂q̇²: ℝ[d, d] = ∂²𝘓⁄∂x²[d:I, d:I]
+            ∂²𝘓⁄∂q∂q̇: ℝ[d, d] = ∂²𝘓⁄∂x²[0:d, d:I]
+            ∂𝘓⁄∂q = squeeze(∂𝘓⁄∂x[0:d], 1)
+            q̇ = squeeze(x[d:I], 1)
+            b: ℝ[d] = ∂𝘓⁄∂q - ∂²𝘓⁄∂q∂q̇ᵀ @ q̇
+            q̈: ℝ[d] = gaussian_solve(∂²𝘓⁄∂q̇², b)
+            return q̈
         def train(epochs: N, lr: ℝ): ℝ:
             train_dataset_len = len(train_dataset)
             epoch_loss: ℝ = 0
@@ -358,7 +365,7 @@ Full code
                     pred = this(x)
                     loss = mse_loss(pred, true_qddot)
                     epoch_loss += loss
-                    learnable_grads = grad(loss, this.learnable_params)
+                    learnable_grads = ∇(loss, this.learnable_params)
                     this.update_params(lr, learnable_grads)
                 epoch_loss = epoch_loss / train_dataset_len
                 print(epoch_loss)
