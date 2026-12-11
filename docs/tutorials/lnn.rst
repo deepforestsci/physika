@@ -22,9 +22,9 @@ The euler lagrangian equation is defined as: [EulerLagrangeWiki]_
 
     
 
-Here :math:`L` is the scalar value obtained from given Lagrangian function, :math:`q` represents
+Here :math:`\mathcal{L}` is the scalar value obtained from given Lagrangian function, :math:`q` represents
 position term and :math:`\dot{q}` represents velocity term, both :math:`q` and :math:`\dot{q}` are
-passed as input state to :math:`L` function.
+passed as input state to :math:`\mathcal{L}` function.
 
 We can apply chain rule to expand the equation using time derivative as:
 
@@ -147,7 +147,7 @@ so it has the standard form :math:`Ax = b` with
     }_{b}
 
 
-We can solve this using linear solver to obtain the :math:`\ddot{q}`, To build a LNN class, we can model the Lagrangian :math:`L` by a neural network:
+We can solve this using linear solver to obtain the :math:`\ddot{q}`, To build a LNN class, we can model the Lagrangian :math:`\mathcal{L}` by a neural network:
 
 .. math::
 
