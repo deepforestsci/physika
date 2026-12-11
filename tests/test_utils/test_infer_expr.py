@@ -1639,3 +1639,15 @@ class TestExprCond:
         t, _ = expr_cond(("cond_eq", ("var", "x"), ("var", "y")), ctx)
         assert t == T_REAL
         assert errors == []
+
+    def test_nat_compared_with_real_literal(self):
+        """
+        comparison of type ℕ with ℝ emits no error due
+        to type promotion.
+        """
+        for op in self.conds:
+            errors = []
+            ctx = make_ctx(env={"x": T_NAT}, errors=errors)
+            t, _ = expr_cond((op, ("var", "x"), ("num", 1)), ctx)
+            assert errors == []
+            assert t == T_NAT
