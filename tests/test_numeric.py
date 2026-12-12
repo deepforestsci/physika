@@ -1,11 +1,11 @@
 import pytest
-from tests.conftest import exec_phyk
+from tests.conftest import exec_phyk, run_phyk
 
 
 @pytest.fixture(scope="module")
 def numeric_ns():
     """
-    Execute example_arrays.phyk, build unified AST, execute; return
+    Execute example_numeric_types.phyk, build unified AST, execute; return
     namespace.
     """
     return exec_phyk("example_numeric_types")
@@ -55,3 +55,27 @@ class TestNegativeValues:
         import torch
         assert torch.allclose(numeric_ns["neg_array"],
                               torch.tensor([-1.0, -2.0, -3.0]))
+
+
+class TestPrecedence:
+    """
+    Tests for correctness in precedence.
+    """
+    src = ("a, b, c: ℝ = 2.0, 3.0, 5.0\n"
+           "x: ℝ[3] = [1.0, 2.0, 3.0]\n"
+           "\n"
+           "neg_sq: ℝ = -a**2\n"
+           "neg_sq_vec: ℝ[3] = -x**2\n"
+           "gauss: ℝ[3] = exp(-x**2 / 2)\n"
+           "q1: ℝ = a / (b * c**2)\n"
+           "q2: ℝ = a / b * c**2\n"
+           "q3: ℝ[3] = x / a**2\n")
+
+    ns = run_phyk(src)
+    assert ns["neg_sq"] == -4.0
+    assert ns["neg_sq_vec"].tolist() == [-1, -4, -9]
+    assert ns["gauss"].tolist() == pytest.approx([0.6065, 0.1353, 0.0111],
+                                                 abs=1e-4)
+    assert ns["q1"] == pytest.approx(0.026666667, rel=1e-6)
+    assert ns["q2"] == pytest.approx(16.666667, rel=1e-6)
+    assert ns["q3"].tolist() == pytest.approx([0.25, 0.5, 0.75], rel=1e-6)
