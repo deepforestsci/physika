@@ -1472,10 +1472,10 @@ def p_factor_number(p):
     p[0] = ("num", p[1])
 
 
-# def p_factor_neg(p):
-#     """factor : MINUS factor"""
-#     # Return AST node for unary minus
-#     p[0] = ("neg", p[2])
+def p_factor_neg(p):
+    """factor : MINUS factor"""
+    # Return AST node for unary minus
+    p[0] = ("neg", p[2])
 
 
 def p_factor_id(p):
