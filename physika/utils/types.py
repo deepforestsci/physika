@@ -144,6 +144,8 @@ class TTensor:
     dims : tuple
         Sequence of ``(dim, variance)`` pairs where each ``dim`` is an
         ``int``, ``str``, or ``TDim``.
+    dtype : str
+        Data type of tensor.
 
     Raises
     ------
@@ -170,6 +172,7 @@ class TTensor:
     ℝ[δ0,δ1]
     """
     dims: tuple
+    dtype: str = "ℝ"
 
     def __post_init__(self) -> None:
         """
@@ -214,7 +217,7 @@ class TTensor:
         'ℝ[n]'
         """
         ds = [str(d) for d, _ in self.dims]
-        return f"ℝ[{','.join(ds)}]"
+        return f"{self.dtype}[{','.join(ds)}]"
 
 
 @dataclass(frozen=True)
@@ -515,7 +518,8 @@ class Substitution(dict):
         if isinstance(t, TScalar):
             return t
         if isinstance(t, TTensor):
-            return TTensor(tuple((self.apply_dim(d), v) for d, v in t.dims))
+            return TTensor(tuple((self.apply_dim(d), v) for d, v in t.dims),
+                           t.dtype)
         if isinstance(t, TFunc):
             return TFunc(tuple(self.apply(p) for p in t.params),
                          self.apply(t.ret))
