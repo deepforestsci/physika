@@ -1,18 +1,3 @@
-(CIC: 11 construct(s) not fully verified yet; switching to HM type checking and standard codegen for those)
-    - In function 'get_1d_array_length': kernel check failed against declared return type ℝ: Unresolved MVar 'total.16'term must be fully elaborated before kernel checking
-    - In function 'rand_array': kernel check failed against declared return type ℝ[?, ?]: Unresolved MVar '_for_expr.20'term must be fully elaborated before kernel checking
-    - In call to 'tanh': expected ℝ but got ℝ[M, 1]
-    - In call to 'grad': expected ℝ but got ℝ[1, 1]
-    - In call to 'grad': expected ℝ but got ℝ[N, 1]
-    - In method 'HamiltonianNet.train': kernel check failed against declared return type ℝ: Unresolved MVar 'lo.23'term must be fully elaborated before kernel checking
-    - In call to 'grad': expected ℝ but got ℝ[2]
-    - At top level ('partial_H_over_partial_x'): Argument type does not match expected parameter type (binder '_')
-    - At top level ('W1'): inferred type does not match declared type
-    - At top level ('b1'): inferred type does not match declared type
-    - At top level ('W2'): inferred type does not match declared type
-✓ No type errors found
-
-=== Physika generated Pytorch code ===
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -123,11 +108,3 @@ train_loss = H_net.train(X, y, epochs, lr)
 print(print(train_loss))
 loss_after = H_net.evaluate(X, y)
 print(print(loss_after))
-=== End Pytorch code ===
-
-[1.0, 0.5] ∈ ℝ[2]
-1.0 ∈ ℝ
-0.5 ∈ ℝ
-0.8702349662780762 ∈ ℝ
-0.0015446690376847982 ∈ ℝ
-0.005234871059656143 ∈ ℝ
