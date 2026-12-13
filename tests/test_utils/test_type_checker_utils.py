@@ -80,6 +80,17 @@ class TestFromTypespec:
             (TDim("o"), "invariant"),
         ))
 
+        # ℂ[3]
+        result = from_typespec(("tensor", [(3, "invariant")], "ℂ"))
+        assert result == TTensor(((3, "invariant"), ), "ℂ")
+        assert result.dtype == "ℂ"
+
+        # ℂ[n, 4]
+        result = from_typespec(("tensor", [("n", "invariant"),
+                                           (4, "invariant")], "ℂ"))
+        assert result == TTensor(((TDim("n"), "invariant"), (4, "invariant")),
+                                 "ℂ")
+
         result = from_typespec(("func_type", "ℝ", "ℝ"))
         assert result == TFunc((T_REAL, ), T_REAL)
 
