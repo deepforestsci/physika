@@ -134,7 +134,7 @@ class MathematicalOperators:
 
         class_ns = run_phyk(class_src)
         assert class_ns["diff_class_x"].item() == -1
-    
+
     def test_norm(self, numeric_ns):
         # Test for norm function ||..|| symbol
         assert numeric_ns["vector_norm"] == 3.7416574954986572
