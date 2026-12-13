@@ -139,3 +139,34 @@ class MathematicalOperators:
         # Test for norm function ||..|| symbol
         assert numeric_ns["vector_norm"] == 3.7416574954986572
         assert numeric_ns["matrix_norm"] == 7.348468780517578
+
+        # Test differentiability at program level.
+        src = ("x: ℝ[2] = [3.0, 4.0]\n"
+               "y: ℝ = ||x||\n"
+               "diff_x: ℝ[2] = ∇(y, x)\n")
+
+        ns = run_phyk(src)
+        assert ns["y"].item() == pytest.approx(5.0, rel=1e-6)
+        assert ns["diff_x"].tolist() == pytest.approx([0.6, 0.8], rel=1e-6)
+
+        # Test differentiability inside function.
+        func_src = ("def f(x: ℝ[2]): ℝ:\n"
+                    "    return ||x||\n"
+                    "a: ℝ[2] = [3.0, 4.0]\n"
+                    "diff_a: ℝ[2] = ∇(f(a), a)\n")
+
+        func_ns = run_phyk(func_src)
+        assert func_ns["diff_a"].tolist() == pytest.approx([0.6, 0.8],
+                                                           rel=1e-6)
+
+        # Test differentiability inside class.
+        class_src = ("class A:\n"
+                     "    x: ℝ[2]\n"
+                     "    def grad_x(): ℝ[2]:\n"
+                     "        return ∇(||this.x||, this.x)\n"
+                     "obj: A = A([3.0, 4.0])\n"
+                     "diff_class_x: ℝ[2] = obj.grad_x()\n")
+
+        class_ns = run_phyk(class_src)
+        assert class_ns["diff_class_x"].tolist() == pytest.approx([0.6, 0.8],
+                                                                  rel=1e-6)
