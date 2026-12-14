@@ -155,19 +155,17 @@ def scale_and_shift(node_energies, node_attrs, scales, shifts):
 def block_diagonal(single, copies):
     e = int(single.shape[0])
     n = int(single.shape[1])
-    rows, cols = e, n
     blocks = torch.zeros(int((copies * e)), int((copies * n)), device=DEVICE)
     for copy in range(int(0), int(copies)):
-        blocks[int((copy * rows)):int(((copy + 1) * rows)), int((copy * cols)):int(((copy + 1) * cols))] = single
+        blocks[int((copy * e)):int(((copy + 1) * e)), int((copy * n)):int(((copy + 1) * n))] = single
     return blocks
 
 def stack_rows(single, copies):
     e = int(single.shape[0])
     c = int(single.shape[1])
-    rows, cols = e, c
     stacked = torch.zeros(int((copies * e)), int(c), device=DEVICE)
     for copy in range(int(0), int(copies)):
-        stacked[int((copy * rows)):int(((copy + 1) * rows))] = single
+        stacked[int((copy * e)):int(((copy + 1) * e))] = single
     return stacked
 
 def batch_pool(copies, num_atoms):
@@ -206,16 +204,13 @@ class NequIP(nn.Module):
         pool = torch.as_tensor(pool, device=DEVICE).float()
         vectors = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
         lengths = edge_lengths(vectors)
-        edge_feats = radial_embedding(lengths)
-        unit = Y1(vectors, lengths)
+        edge_feats, unit = radial_embedding(lengths), Y1(vectors, lengths)
         h = node_embedding(node_attrs, self.w_embed)
         s0 = linear_a(h, self.w_lin1_a)
         tp_weights_a = radial_mlp_a(edge_feats, self.w_rad1_a, self.w_rad2_a)
         agg_a = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
-        f0 = gate_scalars(agg_a, self.w_lin2_s_a)
-        f1 = gate_vectors(agg_a, self.w_lin2_s_a, self.w_lin2_v_a)
-        t0 = linear_b_scalars(f0, self.w_lin1_s_b)
-        t1 = linear_b_vectors(f1, self.w_lin1_v_b)
+        f0, f1 = gate_scalars(agg_a, self.w_lin2_s_a), gate_vectors(agg_a, self.w_lin2_s_a, self.w_lin2_v_a)
+        t0, t1 = linear_b_scalars(f0, self.w_lin1_s_b), linear_b_vectors(f1, self.w_lin1_v_b)
         tp_weights_b = radial_mlp_b(edge_feats, self.w_rad1_b, self.w_rad2_b)
         agg_b = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
         out = (linear_out(agg_b, self.w_lin2_b) + self_connection(f0, h, self.w_sc_b))
@@ -230,9 +225,9 @@ class NequIP(nn.Module):
         total = 0.0
         for batch in range(int(0), int((num_train / batch_size))):
             first = (batch * batch_size)
-            energy = self(train_positions[int((first * 9)):int(((first + batch_size) * 9))], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+            energy = self(train_positions[int((first * molecule_size)):int(((first + batch_size) * molecule_size))], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
             total = (total + detach((torch.sum(energy[:, int(0)] if isinstance(energy[:, int(0)], torch.Tensor) else torch.tensor(float(energy[:, int(0)]))) - torch.sum(train_energies[int(first):int((first + batch_size))] if isinstance(train_energies[int(first):int((first + batch_size))], torch.Tensor) else torch.tensor(float(train_energies[int(first):int((first + batch_size))]))))))
-        delta = (total / (num_train * 9.0))
+        delta = (total / (num_train * molecule_size))
         with torch.no_grad():
             self.shifts.copy_((self.shifts - delta))
         return delta
@@ -245,9 +240,9 @@ class NequIP(nn.Module):
         energy = self(positions, batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
         total = torch.sum(energy[:, int(0)] if isinstance(energy[:, int(0)], torch.Tensor) else torch.tensor(float(energy[:, int(0)])))
         forces = (-compute_grad(total, positions))
-        energy_error = ((energy[:, int(0)] - energies_ref) / 9.0)
+        energy_error = ((energy[:, int(0)] - energies_ref) / molecule_size)
         force_error = (forces - forces_ref)
-        return (((energy_weight * torch.sum((energy_error * energy_error) if isinstance((energy_error * energy_error), torch.Tensor) else torch.tensor(float((energy_error * energy_error))))) / batch_size) + ((force_weight * torch.sum((force_error * force_error) if isinstance((force_error * force_error), torch.Tensor) else torch.tensor(float((force_error * force_error))))) / (27.0 * batch_size)))
+        return (((energy_weight * torch.sum((energy_error * energy_error) if isinstance((energy_error * energy_error), torch.Tensor) else torch.tensor(float((energy_error * energy_error))))) / batch_size) + ((force_weight * torch.sum((force_error * force_error) if isinstance((force_error * force_error), torch.Tensor) else torch.tensor(float((force_error * force_error))))) / ((3.0 * molecule_size) * batch_size)))
 
     def train(self, epochs, lr):
         this = self
@@ -256,8 +251,7 @@ class NequIP(nn.Module):
         for epoch in range(int(0), int(epochs)):
             for batch in range(int(0), int((num_train / batch_size))):
                 first = (batch * batch_size)
-                positions_i = train_positions[int((first * 9)):int(((first + batch_size) * 9))]
-                forces_i = train_forces[int((first * 9)):int(((first + batch_size) * 9))]
+                positions_i, forces_i = train_positions[int((first * molecule_size)):int(((first + batch_size) * molecule_size))], train_forces[int((first * molecule_size)):int(((first + batch_size) * molecule_size))]
                 loss = self.batch_loss(positions_i, train_energies[int(first):int((first + batch_size))], forces_i)
                 learnable_grads = compute_grad(loss, self.learnable_params)
                 self.update_params(lr, learnable_grads)
@@ -278,7 +272,7 @@ class NequIP(nn.Module):
         total = 0.0
         for batch in range(int(0), int((num_test / batch_size))):
             first = (batch * batch_size)
-            energy = self(test_positions[int((first * 9)):int(((first + batch_size) * 9))], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+            energy = self(test_positions[int((first * molecule_size)):int(((first + batch_size) * molecule_size))], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
             total = (total + detach(torch.sum(torch.abs((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))]) if isinstance((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))]), torch.Tensor) else torch.tensor(float((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))])))) if isinstance(torch.abs((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))]) if isinstance((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))]), torch.Tensor) else torch.tensor(float((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))])))), torch.Tensor) else torch.tensor(float(torch.abs((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))]) if isinstance((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))]), torch.Tensor) else torch.tensor(float((energy[:, int(0)] - test_energies[int(first):int((first + batch_size))])))))))))
         return ((unit * total) / num_test)
 
@@ -297,11 +291,10 @@ class NequIP(nn.Module):
         total = 0.0
         for batch in range(int(0), int((num_test / batch_size))):
             first = (batch * batch_size)
-            positions_i = test_positions[int((first * 9)):int(((first + batch_size) * 9))]
-            forces_i = test_forces[int((first * 9)):int(((first + batch_size) * 9))]
+            positions_i, forces_i = test_positions[int((first * molecule_size)):int(((first + batch_size) * molecule_size))], test_forces[int((first * molecule_size)):int(((first + batch_size) * molecule_size))]
             error = self.test_force_error(positions_i, forces_i)
             total = (total + detach(error))
-        return ((unit * total) / (num_test * 27.0))
+        return ((unit * total) / ((num_test * 3.0) * molecule_size))
 
 # === Program ===
 z_table = torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0, 35.0, 36.0, 37.0, 38.0, 39.0, 40.0, 41.0, 42.0, 43.0, 44.0, 45.0, 46.0, 47.0, 48.0, 49.0, 50.0, 51.0, 52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.0, 63.0, 64.0, 65.0, 66.0, 67.0, 68.0, 69.0, 70.0, 71.0, 72.0, 73.0, 74.0, 75.0, 76.0, 77.0, 78.0, 79.0, 80.0, 81.0, 82.0, 83.0, 84.0, 85.0, 86.0, 87.0, 88.0, 89.0], device=DEVICE)
@@ -341,6 +334,7 @@ scales = torch.exp(torch.zeros(int(89), int(1), device=DEVICE) if isinstance(tor
 num_train = 2
 num_test = 2
 batch_size = 2
+molecule_size = 9
 ethanol_positions = torch.tensor([[(-0.0), 0.0, 0.0], [1.5, 0.0, 0.0], [2.0, 1.3, 0.1], [(-0.4), (-1.0), 0.3], [(-0.4), 0.5, 0.9], [(-0.3), 0.6, (-0.9)], [1.9, (-0.5), 0.9], [1.9, (-0.6), (-0.8)], [2.9, 1.3, 0.1]], device=DEVICE)
 ethanol_numbers = torch.tensor([6.0, 6.0, 8.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], device=DEVICE)
 train_positions = torch.cat([ethanol_positions, ethanol_positions])
@@ -352,15 +346,15 @@ test_forces = torch.zeros(int(18), int(3), device=DEVICE)
 molecule_cell = torch.zeros(int(3), int(3), device=DEVICE)
 energy_weight = 1.0
 force_weight = 1.0
-ethanol_edges = neighbor_search(train_positions[int(0):int(9)], molecule_cell, r_max, 1)
+ethanol_edges = neighbor_search(train_positions[int(0):int(molecule_size)], molecule_cell, r_max, 1)
 ethanol_attrs = one_hot(ethanol_numbers, z_table)
-ethanol_center_sel = edge_selector(ethanol_edges, 0, 9)
-ethanol_neighbor_sel = edge_selector(ethanol_edges, 1, 9)
+ethanol_center_sel = edge_selector(ethanol_edges, 0, molecule_size)
+ethanol_neighbor_sel = edge_selector(ethanol_edges, 1, molecule_size)
 batch_attrs = stack_rows(ethanol_attrs, batch_size)
 batch_shifts = stack_rows(ethanol_edges[:, int(2):int(5)], batch_size)
 batch_center_sel = block_diagonal(ethanol_center_sel, batch_size)
 batch_neighbor_sel = block_diagonal(ethanol_neighbor_sel, batch_size)
-batch_pool_matrix = batch_pool(batch_size, 9)
+batch_pool_matrix = batch_pool(batch_size, molecule_size)
 crystal_positions = torch.as_tensor(torch.tensor([[0.05, (-0.03), 0.02], [2.78, 2.84, 2.88]], device=DEVICE)).requires_grad_(True).to(DEVICE)
 crystal_numbers = torch.tensor([11.0, 17.0], device=DEVICE)
 crystal_cell = torch.tensor([[0.0, 2.82, 2.82], [2.82, 0.0, 2.82], [2.82, 2.82, 0.0]], device=DEVICE)

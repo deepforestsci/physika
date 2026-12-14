@@ -550,26 +550,23 @@ We put the weights and functions together in a class.
                 w_lin2_s_a: ℝ[32, 192], w_lin2_v_a: ℝ[32, 64], w_lin1_s_b: ℝ[128, 128], w_lin1_v_b: ℝ[64, 64],
                 w_rad1_b: ℝ[8, 128], w_rad2_b: ℝ[128, 192], w_lin2_b: ℝ[192, 128], w_sc_b: ℝ[32, 128, 128],
                 w_readout: ℝ[128, 1], shifts: ℝ[89, 1]):
-       def λ(positions: ℝ[n, 3], node_attrs: ℝ[n, 89], edge_shifts: ℝ[m, 3], center_sel: ℝ[m, n], neighbor_sel: ℝ[m, n], pool: ℝ[b, n]) -> ℝ[b, 1]:
-           vectors = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
-           lengths = edge_lengths(vectors)
-           edge_feats = radial_embedding(lengths)
-           unit = Y1(vectors, lengths)
+       def λ(positions: ℝ[n, 3], node_attrs: ℝ[n, 89], edge_shifts: ℝ[e, 3], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], pool: ℝ[b, n]) -> ℝ[b, 1]:
+           vectors: ℝ[e, 3] = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
+           lengths: ℝ[e, 1] = edge_lengths(vectors)
+           edge_feats: ℝ[e, 8], unit: ℝ[e, 3] = radial_embedding(lengths), Y1(vectors, lengths)
            h: ℝ[n, 32] = node_embedding(node_attrs, this.w_embed)
            s0: ℝ[n, 32] = linear_a(h, this.w_lin1_a)
-           tp_weights_a = radial_mlp_a(edge_feats, this.w_rad1_a, this.w_rad2_a)
+           tp_weights_a: ℝ[e, 64] = radial_mlp_a(edge_feats, this.w_rad1_a, this.w_rad2_a)
            agg_a: ℝ[4, n, 32] = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
-           f0: ℝ[n, 128] = gate_scalars(agg_a, this.w_lin2_s_a)
-           f1: ℝ[3, n, 64] = gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
-           t0: ℝ[n, 128] = linear_b_scalars(f0, this.w_lin1_s_b)
-           t1: ℝ[3, n, 64] = linear_b_vectors(f1, this.w_lin1_v_b)
-           tp_weights_b = radial_mlp_b(edge_feats, this.w_rad1_b, this.w_rad2_b)
+           f0: ℝ[n, 128], f1: ℝ[3, n, 64] = gate_scalars(agg_a, this.w_lin2_s_a), gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
+           t0: ℝ[n, 128], t1: ℝ[3, n, 64] = linear_b_scalars(f0, this.w_lin1_s_b), linear_b_vectors(f1, this.w_lin1_v_b)
+           tp_weights_b: ℝ[e, 192] = radial_mlp_b(edge_feats, this.w_rad1_b, this.w_rad2_b)
            agg_b: ℝ[n, 192] = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
            out: ℝ[n, 128] = linear_out(agg_b, this.w_lin2_b) + self_connection(f0, h, this.w_sc_b)
            hidden: ℝ[n, 128] = silu(out)
            node_energies: ℝ[n, 1] = readout(hidden, this.w_readout)
            atom_energies: ℝ[n, 1] = scale_and_shift(node_energies, node_attrs, scales, this.shifts)
-           pair_energies: ℝ[m, 1] = zbl_pair_energies(node_attrs @ z_column, center_sel, neighbor_sel, lengths)
+           pair_energies: ℝ[e, 1] = zbl_pair_energies(node_attrs @ z_column, center_sel, neighbor_sel, lengths)
            return pool @ (atom_energies + center_selᵀ @ pair_energies)
 
 Predicting Energy and Forces on a Crystal
@@ -636,13 +633,14 @@ We load 10,000 training structures and 2,000 test structures, randomly chosen fr
    num_train: ℕ = 10000
    num_test: ℕ = 2000
    batch_size: ℕ = 20
-   ethanol_numbers: ℝ[9] = load_rmd17(0)
-   train_positions: ℝ[90000, 3] = load_rmd17(1)
-   train_energies: ℝ[10000] = load_rmd17(2)
-   train_forces: ℝ[90000, 3] = load_rmd17(3)
-   test_positions: ℝ[18000, 3] = load_rmd17(4)
-   test_energies: ℝ[2000] = load_rmd17(5)
-   test_forces: ℝ[18000, 3] = load_rmd17(6)
+   molecule_size: ℕ = 9
+   ethanol_numbers: ℝ[molecule_size] = load_rmd17(0)
+   train_positions: ℝ[num_train * molecule_size, 3] = load_rmd17(1)
+   train_energies: ℝ[num_train] = load_rmd17(2)
+   train_forces: ℝ[num_train * molecule_size, 3] = load_rmd17(3)
+   test_positions: ℝ[num_test * molecule_size, 3] = load_rmd17(4)
+   test_energies: ℝ[num_test] = load_rmd17(5)
+   test_forces: ℝ[num_test * molecule_size, 3] = load_rmd17(6)
    molecule_cell: ℝ[3, 3] = zeros(3, 3)
    energy_weight: ℝ = 1.0
    force_weight: ℝ = 1.0
@@ -653,17 +651,15 @@ We process the structures in batches of ``batch_size = 20``.
 .. code-block:: text
 
    def block_diagonal(single: ℝ[e, n], copies: ℕ): ℝ[copies * e, copies * n]:
-       rows, cols = e, n
        blocks: ℝ[copies * e, copies * n] = zeros(copies * e, copies * n)
        for copy:ℕ(copies):
-           blocks[copy * rows:(copy + 1) * rows, copy * cols:(copy + 1) * cols] = single
+           blocks[copy * e:(copy + 1) * e, copy * n:(copy + 1) * n] = single
        return blocks
 
    def stack_rows(single: ℝ[e, c], copies: ℕ): ℝ[copies * e, c]:
-       rows, cols = e, c
        stacked: ℝ[copies * e, c] = zeros(copies * e, c)
        for copy:ℕ(copies):
-           stacked[copy * rows:(copy + 1) * rows] = single
+           stacked[copy * e:(copy + 1) * e] = single
        return stacked
 
    def batch_pool(copies: ℕ, num_atoms: ℕ): ℝ[copies, copies * num_atoms]:
@@ -672,15 +668,15 @@ We process the structures in batches of ``batch_size = 20``.
            pool[copy, copy * num_atoms:(copy + 1) * num_atoms] = 1.0
        return pool
 
-   ethanol_edges: ℝ[m, 5] = neighbor_search(train_positions[0:9], molecule_cell, r_max, 1)
-   ethanol_attrs: ℝ[9, 89] = one_hot(ethanol_numbers, z_table)
-   ethanol_center_sel: ℝ[m, 9] = edge_selector(ethanol_edges, 0, 9)
-   ethanol_neighbor_sel: ℝ[m, 9] = edge_selector(ethanol_edges, 1, 9)
+   ethanol_edges: ℝ[m, 5] = neighbor_search(train_positions[0:molecule_size], molecule_cell, r_max, 1)
+   ethanol_attrs: ℝ[molecule_size, 89] = one_hot(ethanol_numbers, z_table)
+   ethanol_center_sel: ℝ[m, molecule_size] = edge_selector(ethanol_edges, 0, molecule_size)
+   ethanol_neighbor_sel: ℝ[m, molecule_size] = edge_selector(ethanol_edges, 1, molecule_size)
    batch_attrs: ℝ[m, 89] = stack_rows(ethanol_attrs, batch_size)
    batch_shifts: ℝ[m, 3] = stack_rows(ethanol_edges[:, 2:5], batch_size)
    batch_center_sel: ℝ[m, k] = block_diagonal(ethanol_center_sel, batch_size)
    batch_neighbor_sel: ℝ[m, k] = block_diagonal(ethanol_neighbor_sel, batch_size)
-   batch_pool_matrix: ℝ[b, m] = batch_pool(batch_size, 9)
+   batch_pool_matrix: ℝ[b, m] = batch_pool(batch_size, molecule_size)
 
 The Loss
 ~~~~~~~~
@@ -705,27 +701,26 @@ The predicted forces are not an output of the network. They are :math:`\mathbf{F
            total: ℝ = 0.0
            for batch:ℕ(num_train / batch_size):
                first: ℕ = batch * batch_size
-               energy: ℝ[batch_size, 1] = this(train_positions[first * 9:(first + batch_size) * 9], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+               energy: ℝ[batch_size, 1] = this(train_positions[first * molecule_size:(first + batch_size) * molecule_size], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
                total = total + detach(sum(energy[:, 0]) - sum(train_energies[first:first + batch_size]))
-           delta: ℝ = total / (num_train * 9.0)
+           delta: ℝ = total / (num_train * molecule_size)
            this.shifts = this.shifts - delta
            return delta
        def batch_loss(positions: ℝ[n, 3], energies_ref: ℝ[b], forces_ref: ℝ[n, 3]) -> ℝ:
            energy: ℝ[b, 1] = this(positions, batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
            total: ℝ = sum(energy[:, 0])
            forces: ℝ[n, 3] = -∇(total, positions)
-           energy_error: ℝ[b] = (energy[:, 0] - energies_ref) / 9.0
+           energy_error: ℝ[b] = (energy[:, 0] - energies_ref) / molecule_size
            force_error: ℝ[n, 3] = forces - forces_ref
-           return energy_weight * sum(energy_error * energy_error) / batch_size + force_weight * sum(force_error * force_error) / (27.0 * batch_size)
+           return energy_weight * sum(energy_error * energy_error) / batch_size + force_weight * sum(force_error * force_error) / (3.0 * molecule_size * batch_size)
        def train(epochs: ℕ, lr: ℝ) -> ℝ:
            loss: ℝ = 0.0
            for epoch:ℕ(epochs):
                for batch:ℕ(num_train / batch_size):
                    first: ℕ = batch * batch_size
-                   positions_i = train_positions[first * 9:(first + batch_size) * 9]
-                   forces_i = train_forces[first * 9:(first + batch_size) * 9]
+                   positions_i: ℝ[n, 3], forces_i: ℝ[n, 3] = train_positions[first * molecule_size:(first + batch_size) * molecule_size], train_forces[first * molecule_size:(first + batch_size) * molecule_size]
                    loss = this.batch_loss(positions_i, train_energies[first:first + batch_size], forces_i)
-                   learnable_grads = ∇(loss, this.learnable_params)
+                   learnable_grads: ℝ[m] = ∇(loss, this.learnable_params)
                    this.update_params(lr, learnable_grads)
                print(loss)
            return loss
@@ -746,7 +741,7 @@ For rMD17, we measure the mean absolute error of the energy (in meV) and of the 
            total: ℝ = 0.0
            for batch:ℕ(num_test / batch_size):
                first: ℕ = batch * batch_size
-               energy: ℝ[batch_size, 1] = this(test_positions[first * 9:(first + batch_size) * 9], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+               energy: ℝ[batch_size, 1] = this(test_positions[first * molecule_size:(first + batch_size) * molecule_size], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
                total = total + detach(sum(abs(energy[:, 0] - test_energies[first:first + batch_size])))
            return unit * total / num_test
        def test_force_error(positions: ℝ[n, 3], forces_ref: ℝ[n, 3]) -> ℝ:
@@ -758,11 +753,10 @@ For rMD17, we measure the mean absolute error of the energy (in meV) and of the 
            total: ℝ = 0.0
            for batch:ℕ(num_test / batch_size):
                first: ℕ = batch * batch_size
-               positions_i = test_positions[first * 9:(first + batch_size) * 9]
-               forces_i = test_forces[first * 9:(first + batch_size) * 9]
+               positions_i: ℝ[n, 3], forces_i: ℝ[n, 3] = test_positions[first * molecule_size:(first + batch_size) * molecule_size], test_forces[first * molecule_size:(first + batch_size) * molecule_size]
                error: ℝ = this.test_force_error(positions_i, forces_i)
                total = total + detach(error)
-           return unit * total / (num_test * 27.0)
+           return unit * total / (num_test * 3.0 * molecule_size)
 
 Fine-Tuning
 ~~~~~~~~~~~
@@ -1013,30 +1007,29 @@ Full Code
    num_train: ℕ = 10000
    num_test: ℕ = 2000
    batch_size: ℕ = 20
-   ethanol_numbers: ℝ[9] = load_rmd17(0)
-   train_positions: ℝ[90000, 3] = load_rmd17(1)
-   train_energies: ℝ[10000] = load_rmd17(2)
-   train_forces: ℝ[90000, 3] = load_rmd17(3)
-   test_positions: ℝ[18000, 3] = load_rmd17(4)
-   test_energies: ℝ[2000] = load_rmd17(5)
-   test_forces: ℝ[18000, 3] = load_rmd17(6)
+   molecule_size: ℕ = 9
+   ethanol_numbers: ℝ[molecule_size] = load_rmd17(0)
+   train_positions: ℝ[num_train * molecule_size, 3] = load_rmd17(1)
+   train_energies: ℝ[num_train] = load_rmd17(2)
+   train_forces: ℝ[num_train * molecule_size, 3] = load_rmd17(3)
+   test_positions: ℝ[num_test * molecule_size, 3] = load_rmd17(4)
+   test_energies: ℝ[num_test] = load_rmd17(5)
+   test_forces: ℝ[num_test * molecule_size, 3] = load_rmd17(6)
    molecule_cell: ℝ[3, 3] = zeros(3, 3)
    energy_weight: ℝ = 1.0
    force_weight: ℝ = 1.0
 
 
    def block_diagonal(single: ℝ[e, n], copies: ℕ): ℝ[copies * e, copies * n]:
-       rows, cols = e, n
        blocks: ℝ[copies * e, copies * n] = zeros(copies * e, copies * n)
        for copy:ℕ(copies):
-           blocks[copy * rows:(copy + 1) * rows, copy * cols:(copy + 1) * cols] = single
+           blocks[copy * e:(copy + 1) * e, copy * n:(copy + 1) * n] = single
        return blocks
 
    def stack_rows(single: ℝ[e, c], copies: ℕ): ℝ[copies * e, c]:
-       rows, cols = e, c
        stacked: ℝ[copies * e, c] = zeros(copies * e, c)
        for copy:ℕ(copies):
-           stacked[copy * rows:(copy + 1) * rows] = single
+           stacked[copy * e:(copy + 1) * e] = single
        return stacked
 
    def batch_pool(copies: ℕ, num_atoms: ℕ): ℝ[copies, copies * num_atoms]:
@@ -1045,67 +1038,63 @@ Full Code
            pool[copy, copy * num_atoms:(copy + 1) * num_atoms] = 1.0
        return pool
 
-   ethanol_edges: ℝ[m, 5] = neighbor_search(train_positions[0:9], molecule_cell, r_max, 1)
-   ethanol_attrs: ℝ[9, 89] = one_hot(ethanol_numbers, z_table)
-   ethanol_center_sel: ℝ[m, 9] = edge_selector(ethanol_edges, 0, 9)
-   ethanol_neighbor_sel: ℝ[m, 9] = edge_selector(ethanol_edges, 1, 9)
+   ethanol_edges: ℝ[m, 5] = neighbor_search(train_positions[0:molecule_size], molecule_cell, r_max, 1)
+   ethanol_attrs: ℝ[molecule_size, 89] = one_hot(ethanol_numbers, z_table)
+   ethanol_center_sel: ℝ[m, molecule_size] = edge_selector(ethanol_edges, 0, molecule_size)
+   ethanol_neighbor_sel: ℝ[m, molecule_size] = edge_selector(ethanol_edges, 1, molecule_size)
    batch_attrs: ℝ[m, 89] = stack_rows(ethanol_attrs, batch_size)
    batch_shifts: ℝ[m, 3] = stack_rows(ethanol_edges[:, 2:5], batch_size)
    batch_center_sel: ℝ[m, k] = block_diagonal(ethanol_center_sel, batch_size)
    batch_neighbor_sel: ℝ[m, k] = block_diagonal(ethanol_neighbor_sel, batch_size)
-   batch_pool_matrix: ℝ[b, m] = batch_pool(batch_size, 9)
+   batch_pool_matrix: ℝ[b, m] = batch_pool(batch_size, molecule_size)
 
    # Model definition
    class NequIP(w_embed: ℝ[89, 32], w_lin1_a: ℝ[32, 32], w_rad1_a: ℝ[8, 128], w_rad2_a: ℝ[128, 64],
                 w_lin2_s_a: ℝ[32, 192], w_lin2_v_a: ℝ[32, 64], w_lin1_s_b: ℝ[128, 128], w_lin1_v_b: ℝ[64, 64],
                 w_rad1_b: ℝ[8, 128], w_rad2_b: ℝ[128, 192], w_lin2_b: ℝ[192, 128], w_sc_b: ℝ[32, 128, 128],
                 w_readout: ℝ[128, 1], shifts: ℝ[89, 1]):
-       def λ(positions: ℝ[n, 3], node_attrs: ℝ[n, 89], edge_shifts: ℝ[m, 3], center_sel: ℝ[m, n], neighbor_sel: ℝ[m, n], pool: ℝ[b, n]) -> ℝ[b, 1]:
-           vectors = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
-           lengths = edge_lengths(vectors)
-           edge_feats = radial_embedding(lengths)
-           unit = Y1(vectors, lengths)
+       def λ(positions: ℝ[n, 3], node_attrs: ℝ[n, 89], edge_shifts: ℝ[e, 3], center_sel: ℝ[e, n], neighbor_sel: ℝ[e, n], pool: ℝ[b, n]) -> ℝ[b, 1]:
+           vectors: ℝ[e, 3] = edge_vectors(positions, edge_shifts, center_sel, neighbor_sel)
+           lengths: ℝ[e, 1] = edge_lengths(vectors)
+           edge_feats: ℝ[e, 8], unit: ℝ[e, 3] = radial_embedding(lengths), Y1(vectors, lengths)
            h: ℝ[n, 32] = node_embedding(node_attrs, this.w_embed)
            s0: ℝ[n, 32] = linear_a(h, this.w_lin1_a)
-           tp_weights_a = radial_mlp_a(edge_feats, this.w_rad1_a, this.w_rad2_a)
+           tp_weights_a: ℝ[e, 64] = radial_mlp_a(edge_feats, this.w_rad1_a, this.w_rad2_a)
            agg_a: ℝ[4, n, 32] = conv_a(s0, center_sel, neighbor_sel, tp_weights_a, unit)
-           f0: ℝ[n, 128] = gate_scalars(agg_a, this.w_lin2_s_a)
-           f1: ℝ[3, n, 64] = gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
-           t0: ℝ[n, 128] = linear_b_scalars(f0, this.w_lin1_s_b)
-           t1: ℝ[3, n, 64] = linear_b_vectors(f1, this.w_lin1_v_b)
-           tp_weights_b = radial_mlp_b(edge_feats, this.w_rad1_b, this.w_rad2_b)
+           f0: ℝ[n, 128], f1: ℝ[3, n, 64] = gate_scalars(agg_a, this.w_lin2_s_a), gate_vectors(agg_a, this.w_lin2_s_a, this.w_lin2_v_a)
+           t0: ℝ[n, 128], t1: ℝ[3, n, 64] = linear_b_scalars(f0, this.w_lin1_s_b), linear_b_vectors(f1, this.w_lin1_v_b)
+           tp_weights_b: ℝ[e, 192] = radial_mlp_b(edge_feats, this.w_rad1_b, this.w_rad2_b)
            agg_b: ℝ[n, 192] = conv_b(t0, t1, center_sel, neighbor_sel, tp_weights_b, unit)
            out: ℝ[n, 128] = linear_out(agg_b, this.w_lin2_b) + self_connection(f0, h, this.w_sc_b)
            hidden: ℝ[n, 128] = silu(out)
            node_energies: ℝ[n, 1] = readout(hidden, this.w_readout)
            atom_energies: ℝ[n, 1] = scale_and_shift(node_energies, node_attrs, scales, this.shifts)
-           pair_energies: ℝ[m, 1] = zbl_pair_energies(node_attrs @ z_column, center_sel, neighbor_sel, lengths)
+           pair_energies: ℝ[e, 1] = zbl_pair_energies(node_attrs @ z_column, center_sel, neighbor_sel, lengths)
            return pool @ (atom_energies + center_selᵀ @ pair_energies)
        def fit_energy_offset() -> ℝ:
            total: ℝ = 0.0
            for batch:ℕ(num_train / batch_size):
                first: ℕ = batch * batch_size
-               energy: ℝ[batch_size, 1] = this(train_positions[first * 9:(first + batch_size) * 9], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+               energy: ℝ[batch_size, 1] = this(train_positions[first * molecule_size:(first + batch_size) * molecule_size], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
                total = total + detach(sum(energy[:, 0]) - sum(train_energies[first:first + batch_size]))
-           delta: ℝ = total / (num_train * 9.0)
+           delta: ℝ = total / (num_train * molecule_size)
            this.shifts = this.shifts - delta
            return delta
        def batch_loss(positions: ℝ[n, 3], energies_ref: ℝ[b], forces_ref: ℝ[n, 3]) -> ℝ:
            energy: ℝ[b, 1] = this(positions, batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
            total: ℝ = sum(energy[:, 0])
            forces: ℝ[n, 3] = -∇(total, positions)
-           energy_error: ℝ[b] = (energy[:, 0] - energies_ref) / 9.0
+           energy_error: ℝ[b] = (energy[:, 0] - energies_ref) / molecule_size
            force_error: ℝ[n, 3] = forces - forces_ref
-           return energy_weight * sum(energy_error * energy_error) / batch_size + force_weight * sum(force_error * force_error) / (27.0 * batch_size)
+           return energy_weight * sum(energy_error * energy_error) / batch_size + force_weight * sum(force_error * force_error) / (3.0 * molecule_size * batch_size)
        def train(epochs: ℕ, lr: ℝ) -> ℝ:
            loss: ℝ = 0.0
            for epoch:ℕ(epochs):
                for batch:ℕ(num_train / batch_size):
                    first: ℕ = batch * batch_size
-                   positions_i = train_positions[first * 9:(first + batch_size) * 9]
-                   forces_i = train_forces[first * 9:(first + batch_size) * 9]
+                   positions_i: ℝ[n, 3], forces_i: ℝ[n, 3] = train_positions[first * molecule_size:(first + batch_size) * molecule_size], train_forces[first * molecule_size:(first + batch_size) * molecule_size]
                    loss = this.batch_loss(positions_i, train_energies[first:first + batch_size], forces_i)
-                   learnable_grads = ∇(loss, this.learnable_params)
+                   learnable_grads: ℝ[m] = ∇(loss, this.learnable_params)
                    this.update_params(lr, learnable_grads)
                print(loss)
            return loss
@@ -1116,7 +1105,7 @@ Full Code
            total: ℝ = 0.0
            for batch:ℕ(num_test / batch_size):
                first: ℕ = batch * batch_size
-               energy: ℝ[batch_size, 1] = this(test_positions[first * 9:(first + batch_size) * 9], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
+               energy: ℝ[batch_size, 1] = this(test_positions[first * molecule_size:(first + batch_size) * molecule_size], batch_attrs, batch_shifts, batch_center_sel, batch_neighbor_sel, batch_pool_matrix)
                total = total + detach(sum(abs(energy[:, 0] - test_energies[first:first + batch_size])))
            return unit * total / num_test
        def test_force_error(positions: ℝ[n, 3], forces_ref: ℝ[n, 3]) -> ℝ:
@@ -1128,11 +1117,10 @@ Full Code
            total: ℝ = 0.0
            for batch:ℕ(num_test / batch_size):
                first: ℕ = batch * batch_size
-               positions_i = test_positions[first * 9:(first + batch_size) * 9]
-               forces_i = test_forces[first * 9:(first + batch_size) * 9]
+               positions_i: ℝ[n, 3], forces_i: ℝ[n, 3] = test_positions[first * molecule_size:(first + batch_size) * molecule_size], test_forces[first * molecule_size:(first + batch_size) * molecule_size]
                error: ℝ = this.test_force_error(positions_i, forces_i)
                total = total + detach(error)
-           return unit * total / (num_test * 27.0)
+           return unit * total / (num_test * 3.0 * molecule_size)
 
    # Pretrained inference on a crystal
    crystal_positions: ℝ[2, 3] = [[0.05, -0.03, 0.02], [2.78, 2.84, 2.88]]
