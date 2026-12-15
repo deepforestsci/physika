@@ -100,7 +100,11 @@ def main():
         func_sigs=func_sigs,
         solve_bindings=solved_bindings,
     )
-    exec(generated_code, vars(physika.runtime))
+    try:
+        exec(generated_code, vars(physika.runtime))
+    except physika.runtime.InputError as e:
+        print(f"physika: stdin: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -255,6 +255,12 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
     needs_animate = any(
         ast_uses_func(stmt, "animate") for stmt in unified_ast["program"])
     needs_sympy = any(ast_uses_sympy(stmt) for stmt in unified_ast["program"])
+    needs_stdin = any(
+        ast_uses_func(stmt, "stdin")
+        for stmt in unified_ast["program"]) or any(
+            ast_uses_func(s, "stdin")
+            for f in unified_ast["functions"].values()
+            for s in [f.get("body"), *f.get("statements", [])])
 
     # Collect variables used as differentiation targets in grad() calls
     grad_target_vars: Set[str] = set()
@@ -311,6 +317,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
         imports.append("from physika.runtime import simulate")
     if needs_animate:
         imports.append("from physika.runtime import animate")
+    if needs_stdin:
+        imports.append("from physika.runtime import stdin")
     if needs_sympy:
         imports.append("import sympy as sp")
     code_lines.append("\n".join(imports))

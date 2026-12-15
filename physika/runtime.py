@@ -1068,3 +1068,60 @@ def detach_grad(x):
     True
     """
     return x.detach().requires_grad_(True)
+
+
+class InputError(ValueError):
+    """Data on stdin does not match the type it was declared with."""
+
+
+def _type_str(shape: Sequence[Union[int, str]]) -> str:
+    return "ℝ" if not shape else "ℝ[" + ", ".join(map(str, shape)) + "]"
+
+
+def stdin(shape: Union[Sequence[Union[int, str]], None] = None) -> Any:
+    """Read numbers from stdin, checked against the declared *shape*.
+
+    The input is an array literal such as ``[[1, 2], [3, 4]]``, or plain
+    text: numbers separated by spaces, tabs or commas, one row per line,
+    ``#`` starting a comment. *shape* holds the declared dimensions (ints
+    are fixed sizes, strs are names); without it the data keeps its own
+    shape. Returns a float for ``ℝ``, otherwise a tensor.
+    """
+    return read_value(sys.stdin.read(), shape)
+
+
+def read_value(text: str,
+               shape: Union[Sequence[Union[int, str]], None] = None,
+               sizes: Union[dict, None] = None) -> Any:
+    """Parse *text* by the rules of ``stdin``. Pass the same *sizes* to
+    several calls to make a dimension name agree across them."""
+    import ast
+    lines = [ln.split("#", 1)[0].strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if ln]
+    try:
+        if lines and lines[0].startswith("["):
+            data = ast.literal_eval(" ".join(lines))
+        else:
+            rows = [[float(t) for t in re.split(r"[,\s]+", ln) if t]
+                    for ln in lines]
+            numbers = [x for row in rows for x in row]
+            rank = len(shape) if shape is not None else (
+                0 if len(numbers) == 1 else
+                2 if len(rows) > 1 and any(len(row) > 1 for row in rows)
+                else 1)
+            data = (numbers[0] if rank == 0 and len(numbers) == 1 else
+                    rows if rank >= 2 else numbers)
+        value = torch.tensor(data,
+                             dtype=torch.get_default_dtype(),
+                             device=DEVICE)
+    except (ValueError, SyntaxError, TypeError) as e:
+        raise InputError(f"not an array of numbers ({e})") from None
+    if shape is not None:
+        sizes = {} if sizes is None else sizes
+        actual = list(value.shape)
+        if len(shape) != len(actual) or any(
+                sizes.setdefault(d, n) != n if isinstance(d, str) else d != n
+                for d, n in zip(shape, actual)):
+            raise InputError(f"expected {_type_str(shape)}, "
+                             f"got {_type_str(actual)}")
+    return value.item() if value.dim() == 0 else value

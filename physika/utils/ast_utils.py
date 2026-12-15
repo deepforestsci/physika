@@ -1828,6 +1828,23 @@ def emit_for_stmts(
     return result
 
 
+def _stdin_shape(type_spec: Any) -> tuple | None:
+    """Dimensions of a declared type that ``stdin()`` can read into.
+
+    Returns ``()`` for a real or integer scalar, a tuple of sizes (ints)
+    and names (strs) for a real tensor, and ``None`` for anything else.
+    """
+    if type_spec in ("ℝ", "ℕ", "ℤ"):
+        return ()
+    if (isinstance(type_spec, tuple) and len(type_spec) == 2
+            and type_spec[0] == "tensor" and isinstance(type_spec[1], list)
+            and all(
+                isinstance(d, tuple) and isinstance(d[0], (int, str))
+                for d in type_spec[1])):
+        return tuple(d[0] for d in type_spec[1])
+    return None
+
+
 def generate_statement(stmt: ASTNode,
                        grad_target_vars: set[str],
                        resolved_expr_code: str | None = None,
@@ -1899,6 +1916,14 @@ def generate_statement(stmt: ASTNode,
         expr = stmt[3]
         expr_code = (resolved_expr_code if resolved_expr_code is not None else
                      ast_to_torch_expr(expr, type_info=type_spec))
+
+        # ``x : ℝ[n] = stdin()``: hand the declared type to the runtime,
+        # which checks the data against it when the program runs.
+        stdin_shape = _stdin_shape(type_spec)
+        if expr == ("call", "stdin", []) and stdin_shape is not None:
+            expr_code = f"stdin(shape={stdin_shape!r})"
+            if type_spec in ("ℕ", "ℤ"):
+                expr_code = f"int({expr_code})"
 
         # Class instance
         if (isinstance(type_spec, tuple) and type_spec[0] == "struct_type"

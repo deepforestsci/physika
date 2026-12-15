@@ -1042,6 +1042,12 @@ def expr_call(node: Any,
 
     if func_name in ("sum"):
         return T_REAL, s
+    if func_name == "stdin":
+        # The shape comes from the declaration (``x : ℝ[n] = stdin()``) and
+        # is checked against the data when the program runs.
+        if args:
+            ctx.add_error("stdin() takes no arguments")
+        return None, s
     if func_name == "grad":
         # TODO: We should add support to get the tangent space type (e.g. Tₓ)
         return (arg_types[1] if len(arg_types) >= 2 else None), s
