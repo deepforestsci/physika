@@ -9,6 +9,7 @@ import torch.optim as optim
 
 from physika.utils.print_utils import _from_torch, _infer_type
 import builtins
+import sys
 
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
@@ -222,7 +223,8 @@ def train(
         optimizer.step()
 
         if epoch % max(1, epochs // 10) == 0 or epoch == epochs - 1:
-            print(f"  Epoch {epoch}: Loss = {total_loss.item():.6f}")
+            builtins.print(f"  Epoch {epoch}: Loss = {total_loss.item():.6f}",
+                           file=sys.stderr)
 
     return trained_model
 
@@ -600,7 +602,9 @@ def simulate(
                     anim_state["request_record"] = False
                     anim_state["recording"] = True
                     anim_state["frames"].clear()
-                    print(f"[simulate] Recording GIF to {gif_name} ...")
+                    builtins.print(
+                        f"[simulate] Recording GIF to {gif_name} ...",
+                        file=sys.stderr)
 
                 trail_history.clear()
                 for i in range(len(xs)):
@@ -669,18 +673,20 @@ def simulate(
                                         anim_state["frames"],
                                         fps=30,
                                         loop=0)
-                        print(f"[simulate] GIF saved: {gif_name}")
+                        builtins.print(f"[simulate] GIF saved: {gif_name}",
+                                       file=sys.stderr)
                     except ImportError:
-                        print(
-                            "[simulate] Install imageio to save GIFs: pip install imageio"  # noqa: E501
-                        )
+                        builtins.print(
+                            "[simulate] Install imageio to save GIFs: pip install imageio",  # noqa: E501
+                            file=sys.stderr)
                     anim_state["frames"].clear()
 
             plotter.close()
         except ImportError:
             pass
         except Exception as e:
-            print(f"[simulate] PyVista animation error: {e}")
+            builtins.print(f"[simulate] PyVista animation error: {e}",
+                           file=sys.stderr)
 
 
 def animate(func: Any, *args: Any) -> None:
@@ -718,7 +724,8 @@ def animate(func: Any, *args: Any) -> None:
     import time as time_module
 
     if len(args) < 2:
-        print("[animate] Need at least time_min and time_max")
+        builtins.print("[animate] Need at least time_min and time_max",
+                       file=sys.stderr)
         return
 
     last_arg = args[-1]
@@ -932,9 +939,9 @@ def animate(func: Any, *args: Any) -> None:
         ani_ref[0] = ani
         plt.show()
     else:
-        print(
-            "[animate] No visualization backend available (install pyvista or matplotlib)"  # noqa: E501
-        )
+        builtins.print(
+            "[animate] No visualization backend available (install pyvista or matplotlib)",  # noqa: E501
+            file=sys.stderr)
 
 
 def random_complex(*shape, scale=0.1):

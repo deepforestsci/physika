@@ -15,6 +15,9 @@ def print_type_check_results(type_errors: list[str]) -> None:
     ``sys.exit(1)``.  If no errors are present, prints a success
     message.
 
+    Everything goes to stderr, so that stdout carries only the program's
+    own output (``physika prog.phyk | awk ...`` sees data, not status).
+
     Parameters
     ----------
     type_errors : list[str]
@@ -28,14 +31,14 @@ def print_type_check_results(type_errors: list[str]) -> None:
     ✓ No type errors found
     """
     if type_errors:
-        print("Type errors found:")
+        print("Type errors found:", file=sys.stderr)
         for error in type_errors:
-            print(f"  ✗ {error}")
-        print(f"{len(type_errors)} type error(s) found.")
+            print(f"  ✗ {error}", file=sys.stderr)
+        print(f"{len(type_errors)} type error(s) found.", file=sys.stderr)
 
         sys.exit(1)
     else:
-        print("✓ No type errors found")
+        print("✓ No type errors found", file=sys.stderr)
 
 
 def print_cic_check_results(cic_errors: list[str]) -> None:

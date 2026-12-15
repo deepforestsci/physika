@@ -1,3 +1,4 @@
+import sys
 from typing import Dict, Optional, Set, Any
 from physika.core.torch_lowering import (lower, lower_expr,
                                          body_mutates_in_place)
@@ -368,7 +369,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
                 # Body is CIC verified but torch lowering failed
                 # fall back to the raw-AST codegen
                 if resolved is not None:
-                    print(f"  (CIC: lowering 'def {name}' failed ({e}); ")
+                    print(f"  (CIC: lowering 'def {name}' failed ({e}); ",
+                          file=sys.stderr)
                 fn_code = generate_function(name,
                                             func_def,
                                             dim_lets=func_dim_lets.get(name))
@@ -428,7 +430,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
             except Exception as e:
                 # statement is CIC verified but torch lowering failed
                 # fall back to the raw-AST codegen
-                print(f"  (CIC: lowering a program statement failed ({e}); ")
+                print(f"  (CIC: lowering a program statement failed ({e}); ",
+                      file=sys.stderr)
                 resolved_expr_code = None
         # else follows regular codegen
         stmt_code = generate_statement(stmt,
