@@ -1,0 +1,114 @@
+# Tensor Field Networks
+
+# Setup
+n: ℕ = 15 # number of atoms 
+K: ℕ = 30 # radial basis functions
+H: ℕ = 16 # Hidden layers 
+C: ℕ = 4  # number of channels
+lmax: ℕ = 3 # maximum angular order
+
+rbf_low: ℝ, rbf_high: ℝ = 0.0, 2.0
+rbf_spacing: ℝ = (rbf_high - rbf_low) / K
+centers: ℝ[K] = for i : ℕ(K) -> rbf_low + i * rbf_spacing
+gamma: ℝ = 1.0 / rbf_spacing
+
+# Helper Functions
+def difference_matrix(r: ℝ[n, 3]): ℝ[n, n, 3]:
+    row: ℝ[1, n] = exp(zeros(1, n))
+    results: ℝ[n, n, 3] = zeros(n, n, 3)
+    for k:ℕ(3):
+        col: ℝ[n, 1] = r[:, k:k + 1]
+        results[:, :, k] = col @ row - rowᵀ @ colᵀ
+    return results
+
+def distance_matrix(rij: ℝ[n, n, 3]): ℝ[n, n]:
+    dx: ℝ[n, n] = rij[:, :, 0]
+    dy: ℝ[n, n] = rij[:, :, 1]
+    dz: ℝ[n, n] = rij[:, :, 2]
+    return sqrt(dx * dx + dy * dy + dz * dz + 1e-12)
+
+def ssp(x: ℝ): ℝ:
+    return log(0.5 * exp(x) + 0.5)
+
+def ssp_col(x: ℝ[H, n]): ℝ[H, n]:
+    return log(0.5 * exp(x) + 0.5)
+
+# Spherical Harmonics
+def Y(l: ℝ, rij: ℝ[n, n, 3]): ℝ[n, n, 5]:
+    x: ℝ[n, n] = rij[:, :, 0]
+    y: ℝ[n, n] = rij[:, :, 1]
+    z: ℝ[n, n] = rij[:, :, 2]
+    r2: ℝ[n, n] = x * x + y * y + z * z + 1e-12
+    r_norm: ℝ[n, n] = sqrt(r2)
+    sqrt3: ℝ = sqrt(3.0)
+    results: ℝ[n, n, 5] = zeros(n, n, 5)
+    if l == 0:
+        results[:, :, 0] = exp(zeros(n, n))
+    if l == 1:
+        results[:, :, 0] = x / r_norm
+        results[:, :, 1] = y / r_norm
+        results[:, :, 2] = z / r_norm
+    if l == 2:
+        results[:, :, 0] = x * y / r2
+        results[:, :, 1] = y * z / r2
+        results[:, :, 2] = (2.0 * z * z - x * x - y * y) / (2.0 * sqrt3 * r2)
+        results[:, :, 3] = z * x / r2
+        results[:, :, 4] = (x * x - y * y) / (2.0 * r2)
+    return results
+
+# Radial Network
+def gaussian_rbf(dij: ℝ[n, n], centers: ℝ[K], gamma: ℝ): ℝ[n, n, K]:
+    results: ℝ[n, n, K] = zeros(n, n, K)
+    for c:ℕ(K):
+        results[:, :, c] = exp(-gamma * (dij - centers[c]) ** 2)
+    return results
+
+def radial_field(rbf: ℝ[n, n, K], w1: ℝ[H, K], b1: ℝ[H, 1], w2: ℝ[C, H], b2: ℝ[C, 1]): ℝ[n, n, C]:
+    results: ℝ[n, n, C] = zeros(n, n, C)
+    for i:ℕ(n):
+        feats: ℝ[n, K] = rbf[i]
+        hidden: ℝ[H, n] = ssp_col(w1 @ featsᵀ + b1)
+        out: ℝ[C, n] = w2 @ hidden + b2
+        results[i] = outᵀ
+    return results
+
+# Reassembling the Tensor
+def output_matrix(out: ℝ[lmax, n, 5]): ℝ[n, 3, 3]:
+    d_xy: ℝ[n] = out[2, :, 0]
+    d_yz: ℝ[n] = out[2, :, 1]
+    d_z2: ℝ[n] = out[2, :, 2] / sqrt(3.0)
+    d_zx: ℝ[n] = out[2, :, 3]
+    d_x2y2: ℝ[n] = out[2, :, 4]
+    trace: ℝ[n] = out[0, :, 0]
+    wx: ℝ[n] = out[1, :, 0]
+    wy: ℝ[n] = out[1, :, 1]
+    wz: ℝ[n] = out[1, :, 2]
+    results: ℝ[n, 3, 3] = zeros(n, 3, 3)
+    results[:, 0, 0] = trace - d_z2 + d_x2y2
+    results[:, 1, 1] = trace - d_z2 - d_x2y2
+    results[:, 2, 2] = trace + 2.0 * d_z2
+    results[:, 0, 1] = d_xy - wz
+    results[:, 1, 0] = d_xy + wz
+    results[:, 0, 2] = d_zx + wy
+    results[:, 2, 0] = d_zx - wy
+    results[:, 1, 2] = d_yz - wx
+    results[:, 2, 1] = d_yz + wx
+    return results
+
+# Model Definition
+class TensorFieldNetwork(W1: ℝ[lmax, H, K], b1: ℝ[lmax, H, 1],
+                         W2: ℝ[lmax, C, H], b2: ℝ[lmax, C, 1],
+                         W: ℝ[lmax, 1, C], b: ℝ[lmax]):
+    def λ(x: ℝ[N, 3], f: ℝ[N], μ: ℝ[K], γ: ℝ) → ℝ[N, 3, 3]:
+        r = difference_matrix(x)
+        d = distance_matrix(r)
+        G = gaussian_rbf(d, μ, γ)
+        V = zeros(lmax, n, 5)
+        for l:ℕ(lmax):
+            y = Y(l, r)
+            φ = radial_field(G, this.W1[l], this.b1[l], this.W2[l], this.b2[l])
+            L: ℝ[N, C, 5] = for i:ℕ(n) -> for c:ℕ(C) -> for m:ℕ(5) -> sum(for j:ℕ(n) -> φ[i, j, c] * y[i, j, m] * f[j])
+            for i:ℕ(n):
+                U = (this.W[l] @ L[i])[0]
+                V[l, i] = ssp(sqrt(sum(U * U) + 1e-12) + this.b[l]) * U
+        return output_matrix(V)
