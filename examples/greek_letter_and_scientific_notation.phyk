@@ -90,3 +90,18 @@ print(abs_v)
 v_expr: ℝ = z + 2
 abs_v_expr: ℝ = |v_expr|
 print(abs_v_expr)
+
+
+# ---------------------------------------------
+# Combining Circumflex Accent (hat) 
+# e.g \hat{x}, \hat{y}
+# Note: combine the Circumflex with variable
+# ---------------------------------------------
+
+
+x̂: ℝ = 2.0
+ŷ: ℝ = 3.0
+θ̂: ℝ = 4.0
+
+ẑ: ℝ = x̂ + ŷ + θ̂
+print(ẑ)
