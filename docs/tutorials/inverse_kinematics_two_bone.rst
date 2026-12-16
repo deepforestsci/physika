@@ -254,6 +254,69 @@ The first gradient is [-46.2346, -25.7693]. Multiplying by 0.005 gives
 [-0.2312, -0.1288], and subtracting that takes the angles from [0.1, 0.5] to
 about [0.3312, 0.6288].
 
+To see the arm move, add another helper to ``physika/runtime.py``. It takes the
+saved ``history``, works out where the elbow and hand are at each step, and
+draws them as an animation (the steps are closer together at the start, where
+the arm moves fastest):
+
+.. code-block:: python
+
+    def animate_arm(history, l, target, last_step=260, frames=51, path="descent.gif"):
+        import numpy as np
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.animation import FuncAnimation, PillowWriter
+
+        angles = history.detach().numpy()
+        lengths = l.detach().numpy()
+        goal = target.detach().numpy()
+
+        # Elbow and hand positions for every saved set of angles.
+        phi = np.cumsum(angles, axis=1)
+        elbow = np.stack([lengths[0] * np.cos(phi[:, 0]),
+                          lengths[0] * np.sin(phi[:, 0])], axis=1)
+        hand = elbow + np.stack([lengths[1] * np.cos(phi[:, 1]),
+                                 lengths[1] * np.sin(phi[:, 1])], axis=1)
+        loss = ((hand - goal) ** 2).sum(axis=1)
+
+        # Steps to draw: closer together early on, where the arm moves fastest.
+        shown = np.unique((last_step * np.linspace(0, 1, frames) ** 2).round().astype(int))
+
+        reach = lengths.sum()
+        fig, ax = plt.subplots(figsize=(3.52, 3.52), dpi=100)
+        ax.set_xlim(-1, reach + 1)
+        ax.set_ylim(-1, reach + 1)
+        ax.set_aspect("equal")
+        ax.set_xlabel("x")
+        ax.set_ylabel("y")
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+
+        # Dotted arc: the farthest the hand can reach.
+        t = np.linspace(0, np.pi / 2, 100)
+        ax.plot(reach * np.cos(t), reach * np.sin(t), ":", color="gray", linewidth=1)
+        ax.plot(*goal, "x", color="tab:red", markersize=10, markeredgewidth=2)
+        ax.text(goal[0] + 0.2, goal[1] + 0.3, f"target ({goal[0]:g}, {goal[1]:g})", color="tab:red", fontsize=7)
+
+        trail, = ax.plot([], [], color="lightblue", linewidth=2)
+        arm, = ax.plot([], [], "o-", color="#1f77b4", linewidth=3)
+        label = ax.text(0.05, 0.93, "", transform=ax.transAxes, fontsize=8)
+
+        def draw(f):
+            k = shown[f]
+            arm.set_data([0, elbow[k, 0], hand[k, 0]], [0, elbow[k, 1], hand[k, 1]])
+            trail.set_data(hand[:k + 1, 0], hand[:k + 1, 1])
+            label.set_text(f"step {k}   loss {loss[k]:.2g}")
+            return arm, trail, label
+
+        anim = FuncAnimation(fig, draw, frames=len(shown))
+        anim.save(path, writer=PillowWriter(fps=11))   # about 90 ms per frame
+        plt.close(fig)
+
+After the loop, ``animate_arm(history, l, target)`` saves the animation as
+``descent.gif``.
+
 .. figure:: /_static/tutorial_files/ik_two_bone_descent.gif
    :alt: Animation of the two-bone arm during gradient descent: it starts low and to the right, then swings up and settles with its hand on the target at (5, 5). A light blue line traces the path of the hand.
    :align: center
