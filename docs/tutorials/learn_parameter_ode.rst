@@ -16,34 +16,6 @@ We want to learn the following ODE:
    \frac{dy}{dt} = -\theta y
 
 
-Helper functions
-----------------
-
-.. code-block:: text
-
-    def zero_1d_array(len: ℝ): ℝ[m]:
-        results: ℝ[len] = for i: ℕ(len) -> i*0
-        return results
-
-    def get_1d_array_length(x: ℝ[m]): ℝ:
-        total: ℝ = 0
-        temp: ℝ = 0
-        for i:
-            temp = x[i]
-            total += 1
-        return total
-    
-    def append(x: ℝ[m], var: ℝ): ℝ[n]:
-        new_length: ℝ = get_1d_array_length(x) + 1
-        results: ℝ[new_length] = zero_1d_array(new_length)
-        for i:ℕ(new_length):
-            if i<get_1d_array_length(x):
-                results[i] = x[i]
-            else:
-                results[i] = var
-        return results
-
-
 Step 1: Define the ODE
 ----------------------
 
@@ -51,8 +23,8 @@ First we define the right hand side of the ODE as a function:
 
 .. code-block:: text
 
-   def f(y: ℝ, θ: ℝ): ℝ:
-       return -θ * y
+    def f(y: ℝ, θ: ℝ): ℝ:
+        return -θ * y
 
 ``f`` takes the current state ``y`` and parameter ``theta`` and returns
 the derivative :math:`\frac{dy}{dt}`.
@@ -65,17 +37,17 @@ Next we build a forward Euler solver that integrates the ODE over time:
 
 .. code-block:: text
 
-   timesteps: ℕ = 10
-   dt: ℝ = 0.1
+    timesteps: ℕ = 10
+    Δt, y0: ℝ = 0.1, 1.0
 
-   def solver(θ: ℝ): ℝ[m]:
-       y: ℝ = 1.0
-       y_array: ℝ[1] = [1.0]
-       for i:ℕ(timesteps):
-           dy = f(y, θ)
-           y += dt * dy
-           y_array = append(y_array, y)
-       return y_array
+    def solver(θ: ℝ, y0: ℝ, timesteps: ℕ, Δt: ℝ): ℝ[timesteps+1]:
+        y_array: ℝ[1] = [y0]
+        y: ℝ = y0
+        for i:ℕ(timesteps):
+            dy: ℝ = f(y, θ)
+            y += Δt * dy
+            y_array = append(y_array, y)
+        return y_array
 
 The solver starts from initial condition :math:`y_0 = 1.0` and steps forward
 using:
@@ -93,8 +65,8 @@ trajectory:
 
 .. code-block:: text
 
-   true_theta: ℝ = 2.0
-   y_true: ℝ[m] = solver(true_theta)
+    true_θ: ℝ = 2.0
+    y_true: ℝ[timesteps+1] = solver(true_θ, y0, timesteps, Δt)
 
 This is the data we will try to recover by learning :math:`\theta`.
 
@@ -106,13 +78,12 @@ We use mean squared error (MSE) between predicted and true trajectories:
 
 .. code-block:: text
 
-   def calculate_loss(θ: ℝ): ℝ:
-       y_predicted: ℝ[n] = solver(θ)
-       L: ℝ = 0.0
-       m: ℝ = get_1d_array_length(y_predicted)
-       for i:ℕ(m):
-           L += (y_predicted[i] - y_true[i]) ** 2
-       return L/m
+    def calculate_loss(θ: ℝ, y0: ℝ, timesteps: ℕ, Δt: ℝ): ℝ:
+        y_predicted: ℝ[timesteps+1] = solver(θ, y0, timesteps, Δt)
+        L: ℝ = 0.0
+        for i:ℕ(timesteps+1):
+            L += (y_predicted[i] - y_true[i]) ** 2
+        return L/timesteps+1
 
 The loss measures how far our predicted trajectory is from the true one.
 As :math:`\theta` approaches ``2.0``, the loss approaches ``0``.
@@ -126,13 +97,14 @@ gradient descent:
 
 .. code-block:: text
 
-   θ: ℝ = 1.0
-   learning_rate: ℝ = 0.1
-   epochs: ℝ = 1000
+    θ: ℝ = 1.0
+    lr: ℝ = 0.1
+    epochs: ℝ = 1000
 
-   for i:ℕ(epochs):
-       g = grad(calculate_loss, θ)
-       θ = θ - learning_rate * g
+    for i:ℕ(epochs):
+        l: ℝ = calculate_loss(θ, y0, timesteps, Δt)
+        g: ℝ = ∇(l, θ)
+        θ: ℝ = θ - lr * g
 
 ``grad(calculate_loss, theta)`` computes :math:`\frac{dL}{d\theta}`
 automatically — Physika differentiates through the entire solver.
@@ -178,29 +150,8 @@ Full Code
 
 .. code-block:: text
 
-    # helper functions
-
-    def zero_1d_array(len: ℝ): ℝ[m]:
-        results: ℝ[len] = for i: ℕ(len) -> i*0
-        return results
-
-    def get_1d_array_length(x: ℝ[m]): ℝ:
-        total: ℝ = 0
-        temp: ℝ = 0
-        for i:
-            temp = x[i]
-            total += 1
-        return total
-    
-    def append(x: ℝ[m], var: ℝ): ℝ[n]:
-        new_length: ℝ = get_1d_array_length(x) + 1
-        results: ℝ[new_length] = zero_1d_array(new_length)
-        for i:ℕ(new_length):
-            if i<get_1d_array_length(x):
-                results[i] = x[i]
-            else:
-                results[i] = var
-        return results
+    def append(u: ℝ[n], v: ℝ): ℝ[n+1]:
+        return u + [v]
 
     # training code
     # dy/dt = -θy
@@ -210,35 +161,37 @@ Full Code
         return -θ * y
 
     timesteps: ℕ = 10
-    dt: R = 0.1
+    Δt, y0: ℝ = 0.1, 1.0
 
-    def solver(θ: ℝ): ℝ[m]:
-       y: ℝ = 1.0
-       y_array: ℝ[1] = [1.0]
-       for i:ℕ(timesteps):
-           dy = f(y, θ)
-           y += dt * dy
-           y_array = append(y_array, y)
-       return y_array
+    def solver(θ: ℝ, y0: ℝ, timesteps: ℕ, Δt: ℝ): ℝ[timesteps+1]:
+        y_array: ℝ[1] = [y0]
+        y: ℝ = y0
+        for i:ℕ(timesteps):
+            dy: ℝ = f(y, θ)
+            y += Δt * dy
+            y_array = append(y_array, y)
+        return y_array
 
-    true_theta: ℝ = 2.0
-    y_true: ℝ[m] = solver(true_theta)
+    true_θ: ℝ = 2.0
+    y_true: ℝ[timesteps+1] = solver(true_θ, y0, timesteps, Δt)
 
-    def calculate_loss(θ: ℝ): ℝ:
-        y_predicted: ℝ[n] = solver(θ)
+
+    def calculate_loss(θ: ℝ, y0: ℝ, timesteps: ℕ, Δt: ℝ): ℝ:
+        y_predicted: ℝ[timesteps+1] = solver(θ, y0, timesteps, Δt)
         L: ℝ = 0.0
-        m: ℝ = get_1d_array_length(y_predicted)
-        for i:ℕ(m):
+        for i:ℕ(timesteps+1):
             L += (y_predicted[i] - y_true[i]) ** 2
-        return L/m
+        return L/timesteps+1
 
     θ: ℝ = 1.0
-    learning_rate: ℝ = 0.1
-    epochs: ℝ = 1000
+    lr: ℝ = 0.1
+
+    epochs: ℕ = 1000
 
     for i:ℕ(epochs):
-        g = grad(calculate_loss, θ)
-        θ = θ - learning_rate * g
+        l: ℝ = calculate_loss(θ, y0, timesteps, Δt)
+        g: ℝ = ∇(l, θ)
+        θ: ℝ = θ - lr * g
 
-    y_predicted: ℝ[m] = solver(θ)
+    y_predicted: ℝ[timesteps+1] = solver(θ, y0, timesteps, Δt)
     plot_trajectories(y_true, y_predicted)
