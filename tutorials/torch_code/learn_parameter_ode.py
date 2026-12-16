@@ -7,58 +7,40 @@ from physika.runtime import print
 from physika.runtime import compute_grad
 
 # === Functions ===
-def zero_1d_array(len):
-    results = torch.stack([(i * 0) for _fi_i in range(int(len)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
-    return results
-
-def get_1d_array_length(x):
-    total = 0
-    temp = 0
-    for i in range(len(x)):
-        temp = x[int(i)]
-        total = total + 1
-    return total
-
-def append(x, var):
-    new_length = (get_1d_array_length(x) + 1)
-    results = zero_1d_array(new_length)
-    len_x = get_1d_array_length(x)
-    for i in range(int(0), int(new_length)):
-        if i < len_x:
-            results[int(i)] = x[int(i)]
-        else:
-            results[int(i)] = var
-    return results
+def append(u, v, n=None):
+    if n is None:
+        n = int(u.shape[0])
+    return torch.cat([u, torch.stack([torch.as_tensor(v)])])
 
 def f(y, θ):
     return ((-θ) * y)
 
-def solver(θ):
-    y = 1.0
-    y_array = torch.tensor([1.0], device=DEVICE)
+def solver(θ, y0, timesteps, Δt):
+    y_array = torch.stack([torch.as_tensor(y0)])
+    y = y0
     for i in range(int(0), int(timesteps)):
         dy = f(y, θ)
-        y = y + (dt * dy)
+        y = y + (Δt * dy)
         y_array = append(y_array, y)
     return y_array
 
-def calculate_loss(θ):
-    y_predicted = solver(θ)
+def calculate_loss(θ, y0, timesteps, Δt):
+    y_predicted = solver(θ, y0, timesteps, Δt)
     L = 0.0
-    m = get_1d_array_length(y_predicted)
-    for i in range(int(0), int(m)):
+    for i in range(int(0), int((timesteps + 1))):
         L = L + ((y_predicted[int(i)] - y_true[int(i)]) ** 2)
-    return (L / m)
+    return ((L / timesteps) + 1)
 
 # === Program ===
 timesteps = 10
-dt = 0.1
-true_theta = 2.0
-y_true = solver(true_theta)
+Δt, y0 = 0.1, 1.0
+true_θ = 2.0
+y_true = solver(true_θ, y0, timesteps, Δt)
 θ = torch.tensor(1.0, requires_grad=True)
-learning_rate = 0.1
+lr = 0.1
 epochs = 1
 for i in range(int(0), int(epochs)):
-    g = compute_grad(calculate_loss, θ)
-    θ = (θ - (learning_rate * g))
-y_predicted = solver(θ)
+    l = calculate_loss(θ, y0, timesteps, Δt)
+    g = compute_grad(l, θ)
+    θ = (θ - (lr * g))
+y_predicted = solver(θ, y0, timesteps, Δt)
