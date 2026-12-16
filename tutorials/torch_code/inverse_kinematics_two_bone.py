@@ -32,16 +32,20 @@ def closed_form(t, l1, l2):
     ψ = torch.atan2(t[int(1)], t[int(0)])
     return torch.stack([torch.as_tensor((ψ - a)), torch.as_tensor((π - b))])
 
-def make_obs(angs, l_true, count):
-    obs = torch.zeros(int(count), int(2), device=DEVICE)
-    for k in range(int(0), int(count)):
-        obs[int(k)] = hand(angs[int(k)], l_true, len(l_true))
+def make_obs(angs, l_true):
+    p = int(angs.shape[0])
+    m = int(l_true.shape[0])
+    obs = torch.zeros(int(p), int(2), device=DEVICE)
+    for k in range(int(0), int(p)):
+        obs[int(k)] = hand(angs[int(k)], l_true, m)
     return obs
 
-def fit_loss(guess, angs, obs, count):
+def fit_loss(guess, angs, obs):
+    m = int(guess.shape[0])
+    p = int(angs.shape[0])
     total = 0.0
-    for k in range(int(0), int(count)):
-        d = (hand(angs[int(k)], guess, len(guess)) - obs[int(k)])
+    for k in range(int(0), int(p)):
+        d = (hand(angs[int(k)], guess, m) - obs[int(k)])
         total = (total + torch.sum((d * d) if isinstance((d * d), torch.Tensor) else torch.tensor(float((d * d)))))
     return total
 
@@ -74,14 +78,13 @@ goal = clip_reach(target, reach)
 exact = closed_form(goal, l[int(0)], l[int(1)])
 print(print(exact))
 print(print(hand(exact, l, n_bones)))
+n_obs = 4
 angs = torch.tensor([[0.2, 0.6], [0.9, (-0.4)], [1.4, 0.8], [2.0, (-0.7)]], device=DEVICE)
-n_obs = len(angs)
-l_true = l
-obs = make_obs(angs, l_true, n_obs)
+obs = make_obs(angs, l)
 l_fit = torch.as_tensor(torch.tensor([3.0, 5.0], device=DEVICE)).requires_grad_(True).to(DEVICE)
 η_l = 0.02
 length_steps = 500
 for s in range(int(0), int(length_steps)):
-    g_fit = compute_grad(lambda _dl_fit: fit_loss(_dl_fit, angs, obs, n_obs), l_fit)
+    g_fit = compute_grad(lambda _dl_fit: fit_loss(_dl_fit, angs, obs), l_fit)
     l_fit = (l_fit - (η_l * g_fit))
 print(print(l_fit))

@@ -21,14 +21,14 @@ def hand(θ: ℝ[m], l: ℝ[m], n: ℕ): ℝ[2]:
 # Loss L(θ): squared distance from the hand to the target. d is the miss.
 def L(θ: ℝ[m], l: ℝ[m], n: ℕ, target: ℝ[2]): ℝ:
     d: ℝ[2] = hand(θ, l, n) - target
-    return sum(d * d)
+    return ∑(d * d)
 
 # ------------------------------------------------------------
 # Part 1: find the joint angles for a target
 # ------------------------------------------------------------
 l: ℝ[2] = [4.0, 4.0]                # bone lengths l1, l2
 n_bones: ℕ = 2
-reach: ℝ = sum(l)                   # farthest the hand can go
+reach: ℝ = ∑(l)                     # farthest the hand can go
 
 target: ℝ[2] = [5.0, 5.0]           # (x, y), within reach
 
@@ -69,7 +69,7 @@ print(L(θ, l, n_bones, target))
 π: ℝ = 3.141592653589793
 
 def clip_reach(t: ℝ[2], reach: ℝ): ℝ[2]:
-    dist: ℝ = sqrt(sum(t * t))
+    dist: ℝ = sqrt(∑(t * t))
     if dist > reach:
         return t * (reach / dist)
     else:
@@ -96,31 +96,30 @@ print(hand(exact, l, n_bones))
 # ∇ now gives the gradient with respect to the lengths.
 
 # Hand positions for the joint settings, made from the true lengths.
-def make_obs(angs: ℝ[p, 2], l_true: ℝ[2], count: ℕ): ℝ[p, 2]:
-    obs: ℝ[count, 2] = zeros(count, 2)
-    for k: ℕ(count):
-        obs[k] = hand(angs[k], l_true, len(l_true))
+def make_obs(angs: ℝ[p, 2], l_true: ℝ[m]): ℝ[p, 2]:
+    obs: ℝ[p, 2] = zeros(p, 2)
+    for k: ℕ(p):
+        obs[k] = hand(angs[k], l_true, m)
     return obs
 
 # Squared miss summed over all measurements.
-def fit_loss(guess: ℝ[m], angs: ℝ[p, 2], obs: ℝ[p, 2], count: ℕ): ℝ:
+def fit_loss(guess: ℝ[m], angs: ℝ[p, 2], obs: ℝ[p, 2]): ℝ:
     total: ℝ = 0.0
-    for k: ℕ(count):
-        d: ℝ[2] = hand(angs[k], guess, len(guess)) - obs[k]
-        total: ℝ = total + sum(d * d)
+    for k: ℕ(p):
+        d: ℝ[2] = hand(angs[k], guess, m) - obs[k]
+        total: ℝ = total + ∑(d * d)
     return total
 
-angs: ℝ[4, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
-n_obs: ℕ = len(angs)
-l_true: ℝ[2] = l                    # true lengths, hidden from the fit
-obs: ℝ[n_obs, 2] = make_obs(angs, l_true, n_obs)
+n_obs: ℕ = 4                        # number of measurements
+angs: ℝ[n_obs, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
+obs: ℝ[n_obs, 2] = make_obs(angs, l)
 
 l_fit: ℝ[2] = [3.0, 5.0]            # initial guess
 η_l: ℝ = 0.02                       # learning rate for the lengths
 length_steps: ℕ = 500
 
 for s: ℕ(length_steps):
-    g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs, n_obs), l_fit)
+    g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs), l_fit)
     l_fit: ℝ[2] = l_fit - η_l * g_fit
 
 print(l_fit)

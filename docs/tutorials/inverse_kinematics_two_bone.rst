@@ -28,7 +28,7 @@ relative to the first bone.
    :align: center
    :width: 60%
 
-   Figure 1: A two-bone arm in the pose that reaches the target at (5, 5).
+   Figure 1: A two-bone arm in the pose that reaches the target at (5, 5). The two-bone setup follows the example in [INF585]_ and [Aristidou2018]_.
 
 A bone of length :math:`l` pointing at angle :math:`\phi` reaches
 :math:`(l\cos\phi,\; l\sin\phi)` from where it starts. The first bone points at
@@ -112,7 +112,7 @@ shoulder and is therefore within reach.
 
     l: ℝ[2] = [4.0, 4.0]
     n_bones: ℕ = 2
-    reach: ℝ = sum(l)
+    reach: ℝ = ∑(l)
     target: ℝ[2] = [5.0, 5.0]
 
 
@@ -132,10 +132,10 @@ square root and leaves a smooth function with a simple gradient.
 
     def L(θ: ℝ[m], l: ℝ[m], n: ℕ, target: ℝ[2]): ℝ:
         d: ℝ[2] = hand(θ, l, n) - target
-        return sum(d * d)
+        return ∑(d * d)
 
 In the code, ``d`` is the miss vector. ``d * d`` multiplies each entry of ``d``
-by itself, so ``sum(d * d)`` adds up the squares, :math:`d_x^2 + d_y^2`.
+by itself, so ``∑(d * d)`` adds up the squares, :math:`d_x^2 + d_y^2`.
 
 For the starting angles :math:`\theta = [0.1, 0.5]`, the hand is at about
 (7.28, 2.66) and the target is at (5, 5), so the miss is
@@ -345,7 +345,7 @@ The function ``clip_reach`` moves a target beyond the maximum reach back along t
     π: ℝ = 3.141592653589793
 
     def clip_reach(t: ℝ[2], reach: ℝ): ℝ[2]:
-        dist: ℝ = sqrt(sum(t * t))
+        dist: ℝ = sqrt(∑(t * t))
         if dist > reach:
             return t * (reach / dist)
         else:
@@ -407,35 +407,34 @@ We use a learning rate of 0.02 and 500 steps. That is enough here. With a differ
 
 .. code-block:: text
 
-    def make_obs(angs: ℝ[p, 2], l_true: ℝ[2], count: ℕ): ℝ[p, 2]:
-        obs: ℝ[count, 2] = zeros(count, 2)
-        for k: ℕ(count):
-            obs[k] = hand(angs[k], l_true, len(l_true))
+    def make_obs(angs: ℝ[p, 2], l_true: ℝ[m]): ℝ[p, 2]:
+        obs: ℝ[p, 2] = zeros(p, 2)
+        for k: ℕ(p):
+            obs[k] = hand(angs[k], l_true, m)
         return obs
 
-    def fit_loss(guess: ℝ[m], angs: ℝ[p, 2], obs: ℝ[p, 2], count: ℕ): ℝ:
+    def fit_loss(guess: ℝ[m], angs: ℝ[p, 2], obs: ℝ[p, 2]): ℝ:
         total: ℝ = 0.0
-        for k: ℕ(count):
-            d: ℝ[2] = hand(angs[k], guess, len(guess)) - obs[k]
-            total: ℝ = total + sum(d * d)
+        for k: ℕ(p):
+            d: ℝ[2] = hand(angs[k], guess, m) - obs[k]
+            total: ℝ = total + ∑(d * d)
         return total
 
-    angs: ℝ[4, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
-    n_obs: ℕ = len(angs)
-    l_true: ℝ[2] = l
-    obs: ℝ[n_obs, 2] = make_obs(angs, l_true, n_obs)
+    n_obs: ℕ = 4                        # number of measurements
+    angs: ℝ[n_obs, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
+    obs: ℝ[n_obs, 2] = make_obs(angs, l)
 
     l_fit: ℝ[2] = [3.0, 5.0]
     η_l: ℝ = 0.02
     length_steps: ℕ = 500
 
     for s: ℕ(length_steps):
-        g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs, n_obs), l_fit)
+        g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs), l_fit)
         l_fit: ℝ[2] = l_fit - η_l * g_fit
 
     print(l_fit)
 
-``make_obs`` creates the four measurements by running ``hand`` with the true bone lengths. ``fit_loss`` adds up the squared misses for a guess. The loop is the same as in 1.5, except that it updates ``l_fit`` instead of the angles.
+``make_obs`` creates the four measurements by running ``hand`` with the true bone lengths. ``fit_loss`` adds up the squared misses for a guess. Both read how many measurements (``p``) and how many bones (``m``) there are from the shapes of their inputs, so they work for any number of either. The loop is the same as in 1.5, except that it updates ``l_fit`` instead of the angles.
 
 After 500 steps, ``l_fit`` is about [4.0, 4.0], the same as the true lengths.
 
@@ -488,11 +487,11 @@ Full Code
     # Squared distance from hand to target
     def L(θ: ℝ[m], l: ℝ[m], n: ℕ, target: ℝ[2]): ℝ:
         d: ℝ[2] = hand(θ, l, n) - target
-        return sum(d * d)
+        return ∑(d * d)
 
     l: ℝ[2] = [4.0, 4.0]
     n_bones: ℕ = 2
-    reach: ℝ = sum(l)
+    reach: ℝ = ∑(l)
 
     target: ℝ[2] = [5.0, 5.0]
 
@@ -524,7 +523,7 @@ Full Code
     π: ℝ = 3.141592653589793
 
     def clip_reach(t: ℝ[2], reach: ℝ): ℝ[2]:
-        dist: ℝ = sqrt(sum(t * t))
+        dist: ℝ = sqrt(∑(t * t))
         if dist > reach:
             return t * (reach / dist)
         else:
@@ -545,30 +544,29 @@ Full Code
     print(exact)
     print(hand(exact, l, n_bones))
 
-    def make_obs(angs: ℝ[p, 2], l_true: ℝ[2], count: ℕ): ℝ[p, 2]:
-        obs: ℝ[count, 2] = zeros(count, 2)
-        for k: ℕ(count):
-            obs[k] = hand(angs[k], l_true, len(l_true))
+    def make_obs(angs: ℝ[p, 2], l_true: ℝ[m]): ℝ[p, 2]:
+        obs: ℝ[p, 2] = zeros(p, 2)
+        for k: ℕ(p):
+            obs[k] = hand(angs[k], l_true, m)
         return obs
 
-    def fit_loss(guess: ℝ[m], angs: ℝ[p, 2], obs: ℝ[p, 2], count: ℕ): ℝ:
+    def fit_loss(guess: ℝ[m], angs: ℝ[p, 2], obs: ℝ[p, 2]): ℝ:
         total: ℝ = 0.0
-        for k: ℕ(count):
-            d: ℝ[2] = hand(angs[k], guess, len(guess)) - obs[k]
-            total: ℝ = total + sum(d * d)
+        for k: ℕ(p):
+            d: ℝ[2] = hand(angs[k], guess, m) - obs[k]
+            total: ℝ = total + ∑(d * d)
         return total
 
-    angs: ℝ[4, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
-    n_obs: ℕ = len(angs)
-    l_true: ℝ[2] = l
-    obs: ℝ[n_obs, 2] = make_obs(angs, l_true, n_obs)
+    n_obs: ℕ = 4                        # number of measurements
+    angs: ℝ[n_obs, 2] = [[0.2, 0.6], [0.9, -0.4], [1.4, 0.8], [2.0, -0.7]]
+    obs: ℝ[n_obs, 2] = make_obs(angs, l)
 
     l_fit: ℝ[2] = [3.0, 5.0]
     η_l: ℝ = 0.02
     length_steps: ℕ = 500
 
     for s: ℕ(length_steps):
-        g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs, n_obs), l_fit)
+        g_fit: ℝ[2] = ∇(fit_loss(l_fit, angs, obs), l_fit)
         l_fit: ℝ[2] = l_fit - η_l * g_fit
 
     print(l_fit)
