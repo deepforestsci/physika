@@ -375,7 +375,7 @@ This matches the result from gradient descent in 1.5. The same target also has a
    :alt: Three poses of a two-bone arm for the target (5, 5): the grey dashed arm shows the starting guess, while the two blue arms show the two solutions with the elbow on opposite sides of the shoulder-to-target line.
    :align: center
 
-   Figure 4: The starting guess and the two possible poses that reach the target.
+   Figure 4: The starting guess and the two possible poses that reach the target. The closed-form formulas for the poses are from [Aristidou2018]_ and [INF585]_.
 
 
 Part 2: Learning the Bone Lengths
