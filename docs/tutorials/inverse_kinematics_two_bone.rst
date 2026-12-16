@@ -254,10 +254,7 @@ The first gradient is [-46.2346, -25.7693]. Multiplying by 0.005 gives
 [-0.2312, -0.1288], and subtracting that takes the angles from [0.1, 0.5] to
 about [0.3312, 0.6288].
 
-To see the arm move, add another helper to ``physika/runtime.py``. It takes the
-saved ``history``, works out where the elbow and hand are at each step, and
-draws them as an animation (the steps are closer together at the start, where
-the arm moves fastest):
+Add the following helper to ``physika/runtime.py`` to draw the arm:
 
 .. code-block:: python
 
@@ -328,9 +325,8 @@ After 1000 steps, the angles converge to about [0.2987, 0.9734],
 placing the hand at (5, 5). The final loss is about :math:`1.8 \times 10^{-12}`, and it falls below
 :math:`10^{-6}` after 243 steps.
 
-The plot below shows the loss on a log scale. To draw it, add a helper to
-``physika/runtime.py`` (Physika has no built-in ``plot_loss``). It takes the
-saved ``history``, works out the loss at each step, and plots it:
+The plot below shows the loss on a log scale. Add the following helper to
+``physika/runtime.py`` to draw it:
 
 .. code-block:: python
 
