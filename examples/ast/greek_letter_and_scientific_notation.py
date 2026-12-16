@@ -108,4 +108,13 @@ EXPECTED = {'functions': {'f': {'params': [('x', ('tensor', [('m', 'invariant')]
               'ℝ',
               ('call', 'abs', [('var', 'v_expr')]),
               91),
-             ('expr', ('call', 'print', [('var', 'abs_v_expr')]), 0)]}
+             ('expr', ('call', 'print', [('var', 'abs_v_expr')]), 0),
+             ('decl', 'x̂', 'ℝ', ('num', 2.0), 102),
+             ('decl', 'ŷ', 'ℝ', ('num', 3.0), 103),
+             ('decl', 'θ̂', 'ℝ', ('num', 4.0), 104),
+             ('decl',
+              'ẑ',
+              'ℝ',
+              ('add', ('add', ('var', 'x̂'), ('var', 'ŷ')), ('var', 'θ̂')),
+              106),
+             ('expr', ('call', 'print', [('var', 'ẑ')]), 0)]}
