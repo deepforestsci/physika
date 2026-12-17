@@ -9,6 +9,7 @@ from physika.type_checker import TypeChecker
 from physika.utils.print_utils import print_type_check_results
 from physika.utils.ast_utils import build_unified_ast
 from physika.utils.import_manager import resolve_imports
+from physika.utils.lexer_utils import resolve_superscript_names
 
 from physika.core.elab.elab import Elab
 from physika.core.inductive import mk_builtin_env
@@ -41,6 +42,9 @@ def main():
         unified_ast = build_unified_ast(physika_nodes,
                                         symbol_table,
                                         print_ast=print_ast)
+        
+        # Resolve superscript variables,expr first
+        unified_ast = resolve_superscript_names(unified_ast)
 
         # 1. CIC elaboration and kernel check
         cic_result = cic_elab.elaborate(unified_ast)
