@@ -141,12 +141,16 @@ def resolve_superscript_names(unified_ast: dict) -> dict:
 
     Examples
     --------
-    >>> from physika.utils.lexer_utils import resolve_program
-    >>> resolve_program([
-    ...     ("decl", "r", ("num", 2.0)),
-    ...     ("assign", "square", ("var", "r_sq"))
-    ... ])
-    [('decl', 'r', ('num', 2.0)), ('assign', 'square', ('pow', ('var', 'r'), ('num', 2.0)))]  # noqa
+    >>> from physika.utils.lexer_utils import resolve_superscript_names
+    >>> resolve_superscript_names({
+    ...     "program": [
+    ...         ("decl", "r", ("num", 2.0)),
+    ...         ("assign", "square", ("var", "r_sq"))
+    ...     ],
+    ...     "functions": {},
+    ...     "classes": {}
+    ... })
+    {'program': [('decl', 'r', ('num', 2.0)), ('assign', 'square', ('pow', ('var', 'r'), ('num', 2.0)))], 'functions': {}, 'classes': {}}  # noqa
     """
     declared: set[str] = set()
 

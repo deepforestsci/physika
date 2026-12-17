@@ -42,7 +42,7 @@ def main():
         unified_ast = build_unified_ast(physika_nodes,
                                         symbol_table,
                                         print_ast=print_ast)
-        
+
         # Resolve superscript variables,expr first
         unified_ast = resolve_superscript_names(unified_ast)
 
