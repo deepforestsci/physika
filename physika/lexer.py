@@ -173,7 +173,6 @@ ID_START = LETTERS + GREEK + MATH + SPECIAL
 ID_CONT = ID_START + r"0-9\u0307\u0308\u00B2\u2044\u1D62\u0302"
 
 
-#@TOKEN(rf"[{ID_START}][{ID_CONT}]*")
 @TOKEN(rf"[{ID_START}](?:(?!²[{SUP}])[{ID_CONT}])*")
 def t_ID(t):
     t.type = reserved.get(t.value, "ID")
