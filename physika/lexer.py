@@ -1,6 +1,7 @@
 import ply.lex as lex
 from ply.lex import TOKEN
 from physika.utils.lexer_utils import mangle_identifier
+from string import ascii_lowercase, digits
 
 tokens = ("ID", "NUMBER", "COMPLEX", "TYPE", "STRING", "PLUS", "MINUS",
           "TIMES", "DIVIDE", "INTDIV", "MATMUL", "POWER", "EQUALS", "EQEQ",
@@ -134,22 +135,16 @@ def t_NUMBER(t):
     return t
 
 
-_SUPERSCRIPT_DIGITS = {
-    "⁰": "0",
-    "¹": "1",
-    "²": "2",
-    "³": "3",
-    "⁴": "4",
-    "⁵": "5",
-    "⁶": "6",
-    "⁷": "7",
-    "⁸": "8",
-    "⁹": "9"
-}
+_SUP_OTHERS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾˙"
+_SUP_LETTERS = "ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖ\U000107A5ʳˢᵗᵘᵛʷˣʸᶻ"
+SUP = _SUP_OTHERS + _SUP_LETTERS
+
+_PLAIN_OTHERS = digits + "+-()."
+_SUPERSCRIPTS = str.maketrans(SUP, _PLAIN_OTHERS + ascii_lowercase)
 
 
+@TOKEN(rf"[{SUP}]+")
 def t_SUPERSCRIPT(t):
-    r"⁻?[⁰¹²³⁴⁵⁶⁷⁸⁹]+"
     # unicode notation for an exponent: `x²` = `x**2`, `x⁻¹` = `x**-1` —
     return t
 
@@ -178,7 +173,8 @@ ID_START = LETTERS + GREEK + MATH + SPECIAL
 ID_CONT = ID_START + r"0-9\u0307\u0308\u00B2\u2044\u1D62"
 
 
-@TOKEN(rf"[{ID_START}][{ID_CONT}]*")
+#@TOKEN(rf"[{ID_START}][{ID_CONT}]*")
+@TOKEN(rf"[{ID_START}](?:(?!²[{SUP}])[{ID_CONT}])*")
 def t_ID(t):
     t.type = reserved.get(t.value, "ID")
     if t.type == "ID":
@@ -264,20 +260,12 @@ class IndentLexer:
                 self.token_queue.append(extra)
 
         if tok and tok.type == "SUPERSCRIPT":
-            # expand `x²` / `x⁻¹` into  `x**2` / `x**-1`.
-            raw = tok.value
-            neg = raw.startswith("⁻")
-            digits = raw[1:] if neg else raw
-            n = int("".join(_SUPERSCRIPT_DIGITS[c] for c in digits))
-            if neg:
-                minus_tok = lex.LexToken()
-                minus_tok.type, minus_tok.value = "MINUS", "-"
-                minus_tok.lineno, minus_tok.lexpos = tok.lineno, tok.lexpos
-                self.token_queue.append(minus_tok)
-            num_tok = lex.LexToken()
-            num_tok.type, num_tok.value = "NUMBER", n
-            num_tok.lineno, num_tok.lexpos = tok.lineno, tok.lexpos
-            self.token_queue.append(num_tok)
+            # wrap the exponent expression in parentheses
+            sub = self.lexer.clone()
+            sub.input("(" + tok.value.translate(_SUPERSCRIPTS) + ")")
+            for extra in iter(sub.token, None):
+                extra.lineno, extra.lexpos = tok.lineno, tok.lexpos
+                self.token_queue.append(extra)
             tok.type, tok.value = "POWER", "**"
 
         # After FOR, treat IMAGINARY as ID (allow 'i' as loop variable)
