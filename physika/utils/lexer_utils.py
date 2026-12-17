@@ -150,8 +150,8 @@ def resolve_superscript_names(unified_ast: dict) -> dict:
     ...     "functions": {},
     ...     "classes": {}
     ... })
-    {'program': [('decl', 'r', ('num', 2.0)), ('assign', 'square', ('pow', ('var', 'r'), ('num', 2.0)))], 'functions': {}, 'classes': {}}  # noqa
-    """
+    {'program': [('decl', 'r', ('num', 2.0)), ('assign', 'square', ('pow', ('var', 'r'), ('num', 2.0)))], 'functions': {}, 'classes': {}}
+    """  # noqa
     declared: set[str] = set()
 
     # handle top level AST
