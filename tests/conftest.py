@@ -4,6 +4,7 @@ from physika.parser import parser, symbol_table
 from physika.utils.ast_utils import build_unified_ast
 from physika.codegen import from_ast_to_torch
 from physika.utils.import_manager import resolve_imports
+from physika.utils.lexer_utils import resolve_superscript_names
 from io import StringIO
 from contextlib import redirect_stdout
 from typing import Optional
@@ -35,6 +36,7 @@ def exec_phyk(stem: str) -> dict:
             for node in program_ast):
         program_ast = resolve_imports(program_ast, phyk_file.resolve())
     unified = build_unified_ast(program_ast, symbol_table)
+    unified = resolve_superscript_names(unified)
     code = from_ast_to_torch(unified, print_code=False)
     ns: dict = {}
     exec(code, ns)
