@@ -1,0 +1,10 @@
+
+class HamiltonianNet(W1: ℝ[M,N], b1: ℝ[M,1], W2: ℝ[1,M], b2: ℝ):
+    def λ(x: ℝ[N, 1]) → ℝ[2]:
+        H: ℝ[1, 1] = W2 @ tanh(W1 @ x + b1) + b2
+        ∂H⁄∂x: ℝ[2, 1] = ∇(H, x)
+        ∂h⁄∂q: ℝ = ∂H⁄∂x[0, 0]
+        ∂h⁄∂p: ℝ = ∂H⁄∂x[1, 0]
+        return [∂h⁄∂p, -∂h⁄∂q]
+    def loss(pred: ℝ[N], true: ℝ[N]): ℝ:
+        return (pred[0] - true[0]) ** 2.0 + (pred[1] - true[1]) ** 2.0
