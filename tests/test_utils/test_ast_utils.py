@@ -27,6 +27,7 @@ from physika.utils.ast_utils import (
     _infer_range,
     _lhs_var_name,
     generate_statement,
+    rename_var,
 )
 
 VALID_TAGS = set(
@@ -946,3 +947,48 @@ class TestGenerateStatement:
                                                         ("complex", 2j),
                                                         ("complex", 3j)]), 1),
             set()) == 't = torch.tensor([1j, 2j, 3j], dtype=torch.complex64)'
+
+
+class TestNestedGradCodegen:
+    """
+    Tests for ``rename_var`` and the code generated for nested ``grad``.
+    """
+
+    def test_rename_var(self):
+        """Every reference to the variable is renamed, and nothing else."""
+        assert rename_var(("add", ("var", "x"), ("var", "y")), "x",
+                          "_dx") == ("add", ("var", "_dx"), ("var", "y"))
+        assert rename_var(("call", "f", [("var", "x"), ("num", 1.0)]), "x",
+                          "_dx") == ("call", "f", [("var", "_dx"),
+                                                   ("num", 1.0)])
+        assert rename_var(("index", "x", ("var", "x")), "x",
+                          "_dx") == ("index", "_dx", ("var", "_dx"))
+        assert rename_var(("indexN", "x", [("index_item", ("num", 0.0))]), "x",
+                          "_dx") == ("indexN", "_dx", [("index_item",
+                                                        ("num", 0.0))])
+        # an attribute called x is not the variable x
+        node = ("field_access", ("var", "p"), "x")
+        assert rename_var(node, "x", "_dx") == node
+
+    def test_rename_var_loop_variable(self):
+        """A loop variable called x hides the outer x in its body only."""
+        assert rename_var(
+            ("for_expr", "x", ("var", "x"), ("var", "x")), "x",
+            "_dx") == ("for_expr", "x", ("var", "_dx"), ("var", "x"))
+        assert rename_var(("for_expr", "k", ("num", 3.0), ("var", "x")), "x",
+                          "_dx") == ("for_expr", "k", ("num", 3.0),
+                                     ("var", "_dx"))
+
+    def test_codegen(self):
+        """Nested, builtin and simple ``grad`` calls."""
+        x = ("var", "x")
+        f_x = ("call", "grad", [("call", "f", [x]), x])
+        assert ast_to_torch_expr(f_x) == "compute_grad(lambda _dx: f(_dx), x)"
+        assert ast_to_torch_expr(("call", "grad", [f_x, x])) == (
+            "compute_grad(lambda _dx: "
+            "compute_grad(lambda _d_dx: f(_d_dx), _dx), x)")
+        assert "torch.sin(_dx" in ast_to_torch_expr(
+            ("call", "grad", [("call", "sin", [x]), x]))
+        # an expression without grad is still evaluated beforehand
+        assert ast_to_torch_expr(
+            ("call", "grad", [("mul", x, x), x])) == "compute_grad((x * x), x)"

@@ -1,7 +1,7 @@
 import re
 import copy
 import inspect
-from typing import Any, Sequence, Union, Callable, cast
+from typing import Any, List, Sequence, Union, Callable, cast
 
 import torch
 import torch.nn as nn
@@ -282,6 +282,87 @@ def evaluate(model: nn.Module, X: torch.Tensor, y: torch.Tensor) -> float:
     return total_loss / n_samples
 
 
+class _GradFrame:
+    """
+    What happened while a ``compute_grad`` call evaluated its function.
+
+    Attributes
+    ----------
+    inner : bool
+        Whether the function itself used ``compute_grad``.
+    linked : bool
+        Whether a result of those inner calls carries an autograd graph, i.e.
+        depends on the variable of an enclosing ``compute_grad``.
+    """
+
+    def __init__(self) -> None:
+        self.inner = False
+        self.linked = False
+
+    def add(self, result: Any) -> None:
+        """Record the result of an inner ``compute_grad`` call."""
+        self.inner = True
+        for t in result if isinstance(result, list) else [result]:
+            self.linked = self.linked or t.requires_grad
+
+
+# One frame per compute_grad call that is evaluating its function. While there
+# is one, the result of a compute_grad call is itself being differentiated and
+# must stay attached to the autograd graph.
+_grad_frames: List[_GradFrame] = []
+
+
+def _grad_of_derivative(out: torch.Tensor, x: torch.Tensor,
+                        frame: _GradFrame,
+                        create_graph: bool) -> torch.Tensor:
+    """
+    Gradient of a scalar that was itself computed with ``compute_grad``.
+
+    A derivative can be independent of ``x`` (the derivative of ``3x`` is 3),
+    in which case it carries no autograd graph and its gradient is zero.
+
+    Parameters
+    ----------
+    out : torch.Tensor
+        Scalar to differentiate.
+    x : torch.Tensor
+        Variable to differentiate with respect to.
+    frame : _GradFrame
+        Record of the ``compute_grad`` calls made while computing *out*.
+    create_graph : bool
+        Whether the result will be differentiated again.
+
+    Raises
+    ------
+    RuntimeError
+        If an inner derivative does depend on ``x`` but *out* lost its
+        autograd graph, so the gradient is unknown rather than zero.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from physika.runtime import _GradFrame, _grad_of_derivative
+    >>> x = torch.tensor(2.0, requires_grad=True)
+    >>> _grad_of_derivative(x**2, x, _GradFrame(), False)
+    tensor(4.)
+    >>> _grad_of_derivative(torch.tensor(3.0), x, _GradFrame(), False)
+    tensor(0.)
+    """
+    if not out.requires_grad:
+        if frame.linked:
+            raise RuntimeError(
+                "nested ∇: the result no longer depends on an inner ∇ that "
+                "depends on the variable, e.g. because it was copied into a "
+                "nested array literal")
+        return torch.zeros_like(x)
+    (grad, ) = torch.autograd.grad(out,
+                                   x,
+                                   retain_graph=True,
+                                   create_graph=create_graph,
+                                   allow_unused=True)
+    return torch.zeros_like(x) if grad is None else grad
+
+
 def compute_grad(
     f: Union[Callable, torch.Tensor],
     x: Union[float, torch.Tensor],
@@ -291,8 +372,13 @@ def compute_grad(
 
     The first argument is overloaded: pass a **callable** when Physika
     uses a simple ``grad(f(x), x)`` pattern, or a **pre-evaluated
-    tensor** when the expression is nested
-    (e.g. ``grad(real(U(k,m,t,...)), t)``).
+    tensor** that was computed from *x*.
+
+    Calls can be nested, as in ``grad(grad(f(x), x), x)`` or
+    ``grad(df(x), x)`` where ``df`` itself returns a gradient. A call made
+    while another one is evaluating its function returns a result that stays
+    attached to the autograd graph, so the outer call can differentiate it.
+    The outermost call returns a detached result.
 
     Parameters
     ----------
@@ -307,7 +393,8 @@ def compute_grad(
     Returns
     -------
     torch.Tensor
-        Detached scalar ``df/dx`` evaluated at *x*.
+        ``df/dx`` evaluated at *x*: a scalar or gradient vector when ``f`` is
+        scalar, and a Jacobian of shape ``(*f.shape, *x.shape)`` otherwise.
 
     Examples
     --------
@@ -319,6 +406,43 @@ def compute_grad(
     >>> x = torch.tensor(3.0, requires_grad=True)
     >>> compute_grad(x * x, x)
     tensor(6.)
+    >>> # nested form for grad(grad(f(x), x), x)
+    >>> df = lambda t: compute_grad(lambda s: s**3, t)
+    >>> compute_grad(df, torch.tensor(2.0))
+    tensor(12.)
+    """
+    nested = bool(_grad_frames)
+    result = _compute_grad(f, x, nested)
+    if nested:
+        _grad_frames[-1].add(result)
+    return result
+
+
+def _compute_grad(
+    f: Union[Callable, torch.Tensor],
+    x: Union[float, torch.Tensor],
+    nested: bool,
+) -> Any:
+    """
+    Compute ``df/dx`` for ``compute_grad``.
+
+    Parameters
+    ----------
+    f : callable or torch.Tensor
+        See ``compute_grad``.
+    x : float or torch.Tensor
+        See ``compute_grad``.
+    nested : bool
+        Whether the result will be differentiated by an enclosing
+        ``compute_grad``. If so it stays attached to the autograd graph,
+        otherwise it is detached.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from physika.runtime import _compute_grad
+    >>> _compute_grad(lambda t: t * t, torch.tensor(3.0), False)
+    tensor(6.)
     """
     if isinstance(x, list):
         # x is a list of parameters (from this.params).
@@ -329,7 +453,7 @@ def compute_grad(
             out = torch.tensor(float(f))
         grads = torch.autograd.grad(out,
                                     x,
-                                    create_graph=False,
+                                    create_graph=nested,
                                     retain_graph=True,
                                     allow_unused=True)
         result = []
@@ -341,19 +465,50 @@ def compute_grad(
         return result
 
     if callable(f):
+        if nested and isinstance(x, torch.Tensor) and x.requires_grad:
+            # x depends on the variable of an enclosing compute_grad. A copy
+            # of x stays linked to it, and keeps this derivative separate from
+            # other uses of x inside f.
+            x_leaf = x.clone()
         # Evaluate f on a fresh leaf so the tape is always clean.
-        if isinstance(x, torch.Tensor) and x.dim() > 0:
+        elif isinstance(x, torch.Tensor) and x.dim() > 0:
             x_leaf = x.detach().clone().float().requires_grad_(True)
         else:
             x_val = x.item() if isinstance(x, torch.Tensor) else float(x)
             x_leaf = torch.tensor(x_val, requires_grad=True)
-        out = f(x_leaf)
+        frame = _GradFrame()
+        _grad_frames.append(frame)
+        try:
+            out = f(x_leaf)
+        finally:
+            _grad_frames.pop()
         if not isinstance(out, torch.Tensor):
             out = torch.tensor(float(out))
         if out.dim() == 0 or out.numel() == 1:
             # Scalar output
-            (grad, ) = torch.autograd.grad(out, x_leaf)
-            return grad.detach()
+            if frame.inner:
+                grad = _grad_of_derivative(out,
+                                           x_leaf,
+                                           frame,
+                                           create_graph=nested)
+            else:
+                (grad, ) = torch.autograd.grad(out,
+                                               x_leaf,
+                                               create_graph=nested)
+            return grad if nested else grad.detach()
+        elif nested or frame.inner:
+            # Vector/tensor output of a nested derivative: Jacobian by rows
+            # from the graph of out (jacrev cannot run compute_grad inside f)
+            rows = [
+                _grad_of_derivative(out_i, x_leaf, frame, create_graph=nested)
+                if frame.inner else torch.autograd.grad(out_i,
+                                                        x_leaf,
+                                                        retain_graph=True,
+                                                        create_graph=True)[0]
+                for out_i in out.reshape(-1)
+            ]
+            jac = torch.stack(rows).reshape(*out.shape, *x_leaf.shape)
+            return jac if nested else jac.detach()
         else:
             # Vector/tensor output (f: ℝ -> ℝ[n,...])
             # return Jacobian df/dx
@@ -380,11 +535,14 @@ def compute_grad(
             # compute Jacobian by rows from pre built graph
             x_t = cast(torch.Tensor, x)
             rows = [
-                torch.autograd.grad(out.reshape(-1)[i], x_t,
-                                    retain_graph=True)[0].detach()
+                torch.autograd.grad(out.reshape(-1)[i],
+                                    x_t,
+                                    retain_graph=True,
+                                    create_graph=nested)[0]
                 for i in range(out.numel())
             ]
-            return torch.stack(rows).reshape(*out.shape, *x_t.shape).detach()
+            jac = torch.stack(rows).reshape(*out.shape, *x_t.shape)
+            return jac if nested else jac.detach()
 
 
 def simulate(

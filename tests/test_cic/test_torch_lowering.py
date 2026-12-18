@@ -245,6 +245,14 @@ class TestGradGen:
         }, Environment(), ())
         assert got == "compute_grad(lambda _dstate: g(_dstate, theta), state)"
 
+    def test_nested_grad(self):
+        """``grad(grad(f(x), x), x)`` lowers to nested ``compute_grad``."""
+        x = fv("x0")
+        inner = app(c("grad"), App(c("f"), x), x)
+        assert grad_gen(inner, x, {x.id: "x"}, Environment(), ()) == (
+            "compute_grad(lambda _dx: "
+            "compute_grad(lambda _d_dx: f(_d_dx), _dx), x)")
+
 
 class TestLowerVecLiteral:
     """

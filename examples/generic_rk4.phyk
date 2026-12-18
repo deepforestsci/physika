@@ -1,0 +1,61 @@
+# ============================================================
+# Generic RK4 ODE Solver in Physika
+# ============================================================
+# Solves dx/dt = f(x) where the right-hand side f is passed
+# in as an argument, so one solver works for any system.
+# The state shape ℝ[m] is generic: f must map ℝ[m] → ℝ[m].
+
+# ------------------------------------------------------------
+# One RK4 step for any right-hand side f
+# ------------------------------------------------------------
+def rk4_step(f: ODE, x: ℝ[m], dt: ℝ): ℝ[m]:
+    k1 = f(x)
+    k2 = f(x + 0.5 * dt * k1)
+    k3 = f(x + 0.5 * dt * k2)
+    k4 = f(x + dt * k3)
+    return x + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+
+# ------------------------------------------------------------
+# Integrate n steps from x0 and return the final state
+# ------------------------------------------------------------
+def rk4_solve(f: ODE, x0: ℝ[m], dt: ℝ, n: ℕ): ℝ[m]:
+    x = x0
+    for k: ℕ(n):
+        x = rk4_step(f, x, dt)
+    return x
+
+# ------------------------------------------------------------
+# Example systems
+# ------------------------------------------------------------
+# Simple pendulum: x = [θ, ω]
+#   dθ/dt = ω,  dω/dt = -(g/L)·sin(θ)
+def pendulum(x: ℝ[2]): ℝ[2]:
+    return [x[1], 0.0 - 9.81 * sin(x[0])]
+
+# Exponential decay: dx/dt = -0.5·x  (exact: x(t) = x0·e^(-0.5t))
+def decay(x: ℝ[3]): ℝ[3]:
+    return 0.0 - 0.5 * x
+
+# Lotka–Volterra predator–prey: x = [prey, predator]
+#   d(prey)/dt = 1.1·prey - 0.4·prey·pred
+#   d(pred)/dt = 0.1·prey·pred - 0.4·pred
+def lotka_volterra(x: ℝ[2]): ℝ[2]:
+    return [1.1 * x[0] - 0.4 * x[0] * x[1], 0.1 * x[0] * x[1] - 0.4 * x[1]]
+
+# ------------------------------------------------------------
+# Same solver, different functions
+# ------------------------------------------------------------
+dt: ℝ = 0.01
+
+# Single steps
+rk4_step(pendulum, [0.5, 0.0], dt)
+rk4_step(decay, [1.0, 2.0, 3.0], dt)
+
+# Pendulum after 1 s: θ₀ = 0.5 rad, ω₀ = 0
+rk4_solve(pendulum, [0.5, 0.0], dt, 100)
+
+# Decay after 2 s: expect [1, 2, 3]·e^(-1) ≈ [0.3679, 0.7358, 1.1036]
+rk4_solve(decay, [1.0, 2.0, 3.0], dt, 200)
+
+# Predator–prey after 5 s
+rk4_solve(lotka_volterra, [10.0, 5.0], dt, 500)

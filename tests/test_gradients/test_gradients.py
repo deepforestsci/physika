@@ -480,3 +480,201 @@ class TestNablaOperator:
                "print(x)")
         loop_level_ns = run_phyk(src)
         assert loop_level_ns["x"].item() == pytest.approx(0.65536)
+
+
+class TestNestedNabla:
+    """
+    Tests for nested ``∇``, i.e. derivatives of derivatives.
+    """
+
+    defs = ("def f(x: ℝ): ℝ:\n"
+            "    return sin(x)\n"
+            "\n"
+            "def g(x: ℝ, y: ℝ): ℝ:\n"
+            "    return x**2 * y**3\n"
+            "\n"
+            "def line(x: ℝ): ℝ:\n"
+            "    return 3.0 * x\n"
+            "\n"
+            "def q(v: ℝ[2]): ℝ:\n"
+            "    return v[0]**2 * v[1] + v[1]**3\n"
+            "\n"
+            "def vf(v: ℝ[2]): ℝ[2]:\n"
+            "    return [v[0]**2, v[0] * v[1]]\n"
+            "\n")
+
+    def run(self, src: str) -> torch.Tensor:
+        """Run *src* and return its variable ``res``."""
+        return run_phyk(self.defs + src)["res"]
+
+    @pytest.mark.parametrize(
+        "expr, expected",
+        [
+            # user function, function name and builtin as the inner argument
+            ("∇(∇(f(x), x), x)", -math.sin(0.5)),
+            ("∇(∇(f, x), x)", -math.sin(0.5)),
+            ("∇(sin(x), x)", math.cos(0.5)),
+            ("∇(∇(sin(x), x), x)", -math.sin(0.5)),
+            # arithmetic as the inner argument
+            ("∇(∇(x**3, x), x)", 3.0),
+            # third order
+            ("∇(∇(∇(f(x), x), x), x)", -math.cos(0.5)),
+            # inner ∇ inside a larger expression (used to be a constant)
+            ("∇(2.0 * ∇(f(x), x) + x, x)", 1.0 - 2.0 * math.sin(0.5)),
+            # composed calls
+            ("∇(f(line(x)), x)", 3.0 * math.cos(1.5)),
+            # a derivative that does not depend on x has derivative 0
+            ("∇(∇(line(x), x), x)", 0.0),
+            ("∇(∇(3.0 * x, x), x)", 0.0),
+        ])
+    def test_scalar(self, expr, expected):
+        """Nested derivatives of scalar functions."""
+        res = self.run(f"x: ℝ = 0.5\nres = {expr}\n")
+        assert res.item() == pytest.approx(expected, abs=1e-5)
+        # the outermost result is detached
+        assert not res.requires_grad
+
+    def test_mixed_partials(self):
+        """∂²g/∂x∂y of g = x² y³ in both orders, at (2, 3)."""
+        xy = self.run("x: ℝ = 2.0\ny: ℝ = 3.0\nres = ∇(∇(g(x, y), x), y)\n")
+        yx = self.run("x: ℝ = 2.0\ny: ℝ = 3.0\nres = ∇(∇(g(x, y), y), x)\n")
+        assert xy.item() == pytest.approx(108.0)
+        assert yx.item() == pytest.approx(108.0)
+
+    def test_inside_functions(self):
+        """Nested ∇ in a function body, and ∇ of a function using ∇."""
+        res = self.run("def d2f(x: ℝ): ℝ:\n"
+                       "    return ∇(∇(f(x), x), x)\n"
+                       "\n"
+                       "res = d2f(0.5)\n")
+        assert res.item() == pytest.approx(-math.sin(0.5), abs=1e-5)
+        res = self.run("def df(x: ℝ): ℝ:\n"
+                       "    return ∇(f(x), x)\n"
+                       "\n"
+                       "def d2f(x: ℝ): ℝ:\n"
+                       "    return ∇(df(x), x)\n"
+                       "\n"
+                       "res = d2f(0.5)\n")
+        assert res.item() == pytest.approx(-math.sin(0.5), abs=1e-5)
+
+    def test_local_held_constant(self):
+        """A local computed from x is constant in ∇(…, x)."""
+        res = self.run("def k(x: ℝ): ℝ:\n"
+                       "    a: ℝ = x**2\n"
+                       "    return ∇(∇(g(x, a), x), x)\n"
+                       "\n"
+                       "res = k(2.0)\n")
+        assert res.item() == pytest.approx(2.0 * 4.0**3)
+
+    def test_pde_residual(self):
+        """u = e⁻ᵗ sin x satisfies the heat equation u_t = u_xx."""
+        res = self.run("def u(x: ℝ, t: ℝ): ℝ:\n"
+                       "    return exp(-t) * sin(x)\n"
+                       "\n"
+                       "def residual(x: ℝ, t: ℝ): ℝ:\n"
+                       "    return ∇(u(x, t), t) - ∇(∇(u(x, t), x), x)\n"
+                       "\n"
+                       "res = residual(0.7, 0.3)\n")
+        assert res.item() == pytest.approx(0.0, abs=1e-5)
+
+    def test_loss_with_derivative(self):
+        """Gradient in a of (u_x)² with u = sin(a x), x = 0.5, at a = 1."""
+        res = self.run("def u(x: ℝ, a: ℝ): ℝ:\n"
+                       "    return sin(a * x)\n"
+                       "\n"
+                       "def loss(a: ℝ): ℝ:\n"
+                       "    x: ℝ = 0.5\n"
+                       "    ux: ℝ = ∇(u(x, a), x)\n"
+                       "    return ux**2\n"
+                       "\n"
+                       "a: ℝ = 1.0\n"
+                       "res = ∇(loss(a), a)\n")
+        expected = 2.0 * math.cos(0.5)**2 - 0.5 * math.sin(1.0)
+        assert res.item() == pytest.approx(expected, abs=1e-5)
+
+    def test_through_gradient_descent(self):
+        """∇ through three gradient steps z ← z - ¼ ∂/∂z (z - a)²."""
+        res = self.run("def h(z: ℝ, a: ℝ): ℝ:\n"
+                       "    return (z - a)**2\n"
+                       "\n"
+                       "def opt(a: ℝ): ℝ:\n"
+                       "    z: ℝ = 0.0\n"
+                       "    for s: ℕ(3):\n"
+                       "        z = z - 0.25 * ∇(h(z, a), z)\n"
+                       "    return z\n"
+                       "\n"
+                       "a: ℝ = 1.0\n"
+                       "res = ∇(opt(a), a)\n")
+        assert res.item() == pytest.approx(0.875)
+
+    def test_class_method(self):
+        """Nested ∇ in a class method that uses a field."""
+        res = self.run("class Osc:\n"
+                       "    w: ℝ\n"
+                       "    def uxx(x: ℝ): ℝ:\n"
+                       "        return ∇(∇(sin(this.w * x), x), x)\n"
+                       "\n"
+                       "o: Osc = Osc(2.0)\n"
+                       "res = o.uxx(0.5)\n")
+        assert res.item() == pytest.approx(-4.0 * math.sin(1.0), abs=1e-5)
+
+    def test_hessian(self):
+        """∇∇ of a scalar function of a vector is its Hessian."""
+        res = self.run("v: ℝ[2] = [1.0, 2.0]\nres = ∇(∇(q(v), v), v)\n")
+        assert torch.allclose(res.cpu(),
+                              torch.tensor([[4.0, 2.0], [2.0, 12.0]]))
+
+    def test_jacobian_of_jacobian(self):
+        """∇∇ of a vector function has shape (out, in, in)."""
+        res = self.run("v: ℝ[2] = [1.0, 2.0]\nres = ∇(∇(vf(v), v), v)\n")
+        expected = torch.tensor([[[2.0, 0.0], [0.0, 0.0]],
+                                 [[0.0, 1.0], [1.0, 0.0]]])
+        assert torch.allclose(res.cpu(), expected)
+
+    def test_matches_torch_func(self):
+        """Orders 1 to 4 agree with ``torch.func.grad``."""
+
+        def func(t):
+            return torch.exp(torch.sin(t)) * t**2 + torch.log(1 + t**2)
+
+        def derivative(p):
+            return lambda t: compute_grad(p, t)
+
+        mine, ref = func, func
+        for _ in range(4):
+            mine, ref = derivative(mine), torch.func.grad(ref)
+            for val in (0.3, 1.1, -0.7):
+                t = torch.tensor(val)
+                assert mine(t).item() == pytest.approx(ref(t).item(),
+                                                       rel=1e-3)
+
+    def test_constant_still_an_error(self):
+        """
+        ∇ of something unrelated to x is an error, also when nested; it must
+        not turn into a silent zero.
+        """
+        src = "x: ℝ[2] = [0.0, 0.5]\nu: ℝ[2] = [0.0, 0.4]\n"
+        for expr in ("∇(u, x)", "∇(∇(u, x), x)"):
+            with pytest.raises(RuntimeError):
+                self.run(f"{src}res = {expr}\n")
+
+    def test_lost_dependence_is_an_error(self):
+        """
+        A nested array literal copies its elements out of the autograd graph,
+        so the derivative is unknown; it must not turn into a silent zero.
+        """
+        with pytest.raises(RuntimeError, match="nested ∇"):
+            self.run("def mat(x: ℝ): ℝ[2, 2]:\n"
+                     "    return [[∇(f(x), x), 0.0], [0.0, 1.0]]\n"
+                     "\n"
+                     "x: ℝ = 0.5\n"
+                     "res = ∇(mat(x), x)\n")
+
+    def test_nesting_state_after_error(self):
+        """An error inside ∇ leaves later calls unaffected."""
+        x = torch.tensor(2.0)
+        with pytest.raises(ZeroDivisionError):
+            compute_grad(lambda t: 1 / 0, x)
+        res = compute_grad(lambda t: t**3, x)
+        assert res.item() == pytest.approx(12.0)
+        assert not res.requires_grad

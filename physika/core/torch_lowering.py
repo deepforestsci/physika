@@ -381,11 +381,10 @@ def grad_gen(output_expr: Expr, var_expr: FVar, names: Dict[FVarId, str],
     >>> x = FVar(FVarId("x0"))
     >>> grad_gen(App(Const("f", ()), x), x, {x.id: "x"}, Environment(), ())
     'compute_grad(lambda _dx: f(_dx), x)'
+    >>> inner = App(App(Const("grad", ()), App(Const("f", ()), x)), x)
+    >>> grad_gen(inner, x, {x.id: "x"}, Environment(), ())
+    'compute_grad(lambda _dx: compute_grad(lambda _d_dx: f(_d_dx), _dx), x)'
     """
-    g_head, _ = get_app_fn_args(output_expr)
-    if isinstance(g_head, Const) and g_head.name in ("grad", "Vec.grad"):
-        raise NotImplementedError(
-            "torch_lowering: nested grad(grad(...)) is not supported yet")
     src_name = names.get(var_expr.id, "x")
     param = f"_d{src_name}"
     child_names = dict(names)

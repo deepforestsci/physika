@@ -253,6 +253,53 @@ def collect_grad_targets(node: ASTNode, targets: set[str]) -> None:
             collect_grad_targets(item, targets)
 
 
+def rename_var(node: ASTNode, name: str, new_name: str) -> ASTNode:
+    """
+    Rename the free occurrences of variable *name* in an expression AST.
+
+    Used for ``grad(expr, x)``, where ``expr`` becomes the body of a lambda
+    whose parameter replaces ``x``.  A for-expression whose loop variable is
+    itself called *name* binds it, so its body is left unchanged.
+
+    Parameters
+    ----------
+    node : ASTNode
+        A tagged tuple, list, or scalar leaf of an AST.
+    name : str
+        Variable name to replace.
+    new_name : str
+        Name to use instead.
+
+    Returns
+    -------
+    ASTNode
+        A copy of *node* with the variable renamed.
+
+    Examples
+    --------
+    >>> from physika.utils.ast_utils import rename_var
+    >>> rename_var(("add", ("var", "x"), ("var", "y")), "x", "_dx")
+    ('add', ('var', '_dx'), ('var', 'y'))
+    >>> rename_var(("index", "x", ("num", 0.0)), "x", "_dx")
+    ('index', '_dx', ('num', 0.0))
+    >>> rename_var(("for_expr", "x", ("num", 3.0), ("var", "x")), "x", "_dx")
+    ('for_expr', 'x', ('num', 3.0), ('var', 'x'))
+    """
+    if isinstance(node, list):
+        return [rename_var(item, name, new_name) for item in node]
+    if not isinstance(node, tuple) or not node:
+        return node
+    if node == ("var", name):
+        return ("var", new_name)
+    children = [rename_var(child, name, new_name) for child in node[1:]]
+    if node[0] in ("index", "indexN", "slice") and node[1] == name:
+        # these nodes store the array name as a plain string
+        children[0] = new_name
+    elif node[0] in ("for_expr", "for_expr_range") and node[1] == name:
+        children[-1] = node[-1]
+    return (node[0], *children)
+
+
 def replace_class_params(code: str, class_params: list[tuple[str,
                                                              ASTNode]]) -> str:
     """
@@ -784,19 +831,16 @@ def ast_to_torch_expr(node: ASTNode,
                              if isinstance(diff_var_node, tuple)
                              and diff_var_node[0] == "var" else None)
 
-            if isinstance(inner,
-                          tuple) and inner[0] == "call" and diff_var_name:
-                # wrap in lambda so compute_grad evaluates on a fresh leaf
-                inner_func = inner[1]
-                inner_call_args = inner[2]
+            if isinstance(inner, tuple) and diff_var_name and (
+                    inner[0] == "call" or ast_uses_func(inner, "grad")):
+                # wrap in lambda so compute_grad evaluates on a fresh leaf.
+                # A nested grad must be inside the lambda, so that it is
+                # differentiated rather than evaluated beforehand.
                 lamb_var = f"_d{diff_var_name}"
-                new_arg_strs = [
-                    lamb_var if a == ("var", diff_var_name) else
-                    ast_to_torch_expr(a, indent, current_loop_var)
-                    for a in inner_call_args
-                ]
-                inner_call = f"{inner_func}({', '.join(new_arg_strs)})"
-                return f"compute_grad(lambda {lamb_var}: {inner_call}, {arg_strs[1]})"  # noqa
+                body = ast_to_torch_expr(
+                    rename_var(inner, diff_var_name, lamb_var), indent,
+                    current_loop_var)
+                return f"compute_grad(lambda {lamb_var}: {body}, {arg_strs[1]})"  # noqa
             return f"compute_grad({', '.join(arg_strs)})"
 
         elif func_name == "subs":
