@@ -1,0 +1,202 @@
+# NequIP
+
+# Loading the released NequIP-OAM-S weights.
+
+# z_table: ℝ[89] = load_nequip_weights(0)
+# r_max: ℝ = load_nequip_weights(1)
+# avg_num_neighbors: ℝ = load_nequip_weights(2)
+# shifts: ℝ[89, 1] = load_nequip_weights(3)
+# scales: ℝ[89, 1] = load_nequip_weights(4)
+# We: ℝ[89, 32] = load_nequip_weights(5)
+# Wa1: ℝ[32, 32] = load_nequip_weights(6)
+# Ra1: ℝ[8, 128] = load_nequip_weights(7)
+# Ra2: ℝ[128, 64] = load_nequip_weights(8)
+# Wa2s: ℝ[32, 192] = load_nequip_weights(9)
+# Wa2v: ℝ[32, 64] = load_nequip_weights(10)
+# Wb1s: ℝ[128, 128] = load_nequip_weights(11)
+# Wb1v: ℝ[64, 64] = load_nequip_weights(12)
+# Rb1: ℝ[8, 128] = load_nequip_weights(13)
+# Rb2: ℝ[128, 192] = load_nequip_weights(14)
+# Wb2: ℝ[192, 128] = load_nequip_weights(15)
+# Ws: ℝ[32, 128, 128] = load_nequip_weights(16)
+# Wo: ℝ[128, 1] = load_nequip_weights(17)
+
+# Setup
+n: ℕ = 9      # number of atoms
+s: ℕ = 89     # number of species
+Ce: ℕ = 32    # embedded features
+Cs: ℕ = 128   # scalar channels
+Cv: ℕ = 64    # vector channels
+K: ℕ = 8      # Bessel functions
+Hr: ℕ = 128   # radial network hidden size
+Pa: ℕ = 64    # radial outputs of the first block
+Pb: ℕ = 192   # radial outputs of the second block, Cs + Cv
+
+π: ℝ = 3.141592653589793
+r_max: ℝ = 4.5
+p_env: ℝ = 5.0
+num_bessel: ℝ = 8.0
+num_scalars: ℝ = 128.0
+radial_hidden: ℝ = 128.0
+silu_norm: ℝ = 1.679176792
+avg_num_neighbors: ℝ = 20.0
+
+z_table: ℝ[s] = for z:ℕ(s) -> z + 1.0
+ω: ℝ[K] = for k:ℕ(K) -> k + 1.0
+order: ℝ[4] = [0.0, 1.0, 1.0, 1.0]
+scales: ℝ[s, 1] = exp(zeros(s, 1))
+
+energy_weight: ℝ = 1.0
+force_weight: ℝ = 1.0
+
+# Helper Functions
+def sinc(t: ℝ): ℝ:
+    return sin(π * t) / (π * t)
+
+def fcut(x: ℝ): ℝ:
+    c: ℝ = (x + 1.0 - abs(x - 1.0)) / 2.0
+    return 1.0 - (p_env + 1.0) * (p_env + 2.0) / 2.0 * c ** p_env + p_env * (p_env + 2.0) * c ** (p_env + 1.0) - p_env * (p_env + 1.0) / 2.0 * c ** (p_env + 2.0)
+
+def edge_vectors(x: ℝ[n, 3]): ℝ[n, n, 3]:
+    row: ℝ[1, n] = exp(zeros(1, n))
+    r: ℝ[n, n, 3] = zeros(n, n, 3)
+    for k:ℕ(3):
+        col: ℝ[n, 1] = x[:, k:k + 1]
+        r[:, :, k] = rowᵀ @ colᵀ - col @ row
+    return r
+
+def edge_lengths(r: ℝ[n, n, 3]): ℝ[n, n]:
+    dx: ℝ[n, n], dy: ℝ[n, n], dz: ℝ[n, n] = r[:, :, 0], r[:, :, 1], r[:, :, 2]
+    return sqrt(dx * dx + dy * dy + dz * dz + 1e-12)
+
+def spherical_harmonics(r: ℝ[n, n, 3], d: ℝ[n, n]): ℝ[n, n, 4]:
+    Y: ℝ[n, n, 4] = zeros(n, n, 4)
+    Y[:, :, 0] = exp(zeros(n, n))
+    for k:ℕ(3):
+        Y[:, :, k + 1] = sqrt(3.0) * r[:, :, k] / d
+    return Y
+
+def silu(x: ℝ[e, h]): ℝ[e, h]:
+    return silu_norm * x / (1.0 + exp(-x))
+
+def radial_mlp_a(x: ℝ[e, K], w1: ℝ[K, Hr], w2: ℝ[Hr, Pa]): ℝ[e, Pa]:
+    hidden: ℝ[e, Hr] = x @ w1 / sqrt(num_bessel)
+    return hidden / (1.0 + exp(-hidden)) @ w2 * sqrt(2.0 / radial_hidden)
+
+def radial_mlp_b(x: ℝ[e, K], w1: ℝ[K, Hr], w2: ℝ[Hr, Pb]): ℝ[e, Pb]:
+    hidden: ℝ[e, Hr] = x @ w1 / sqrt(num_bessel)
+    return hidden / (1.0 + exp(-hidden)) @ w2 * sqrt(2.0 / radial_hidden)
+
+def readout(hidden: ℝ[n, c], w: ℝ[c, 1]): ℝ[n, 1]:
+    return silu(hidden) @ w / sqrt(num_scalars)
+
+def one_hot(numbers: ℝ[n], table: ℝ[s]): ℝ[n, s]:
+    encoding: ℝ[n, s] = zeros(n, s)
+    for atom:ℕ(n):
+        for species:ℕ(s):
+            if numbers[atom] == table[species]:
+                encoding[atom, species] = 1.0
+    return encoding
+
+def neighbors(x: ℝ[n, 3]): ℝ[n, n]:
+    adj: ℝ[n, n] = zeros(n, n)
+    for i:ℕ(n):
+        for j:ℕ(n):
+            distance: ℝ = sqrt(sum((x[j] - x[i]) ** 2))
+            if distance > 0.0:
+                if distance < r_max:
+                    adj[i, j] = 1.0
+    return adj
+
+def zbl(zi: ℝ, zj: ℝ[n], r: ℝ[n]): ℝ[n]:
+    x: ℝ[n] = (zi ** 0.23 + zj ** 0.23) * r / 0.4685
+    ψ: ℝ[n] = 0.02817 * exp(-0.20162 * x) + 0.28022 * exp(-0.40290 * x) + 0.50986 * exp(-0.94229 * x) + 0.18175 * exp(-3.19980 * x)
+    c: ℝ[n] = r / r_max
+    fc: ℝ[n] = 1.0 - (p_env + 1.0) * (p_env + 2.0) / 2.0 * c ** p_env + p_env * (p_env + 2.0) * c ** (p_env + 1.0) - p_env * (p_env + 1.0) / 2.0 * c ** (p_env + 2.0)
+    return 0.5 * 14.399645 * zi * zj / r * ψ * fc
+
+def couple(t0: ℝ[n, Cs], t1: ℝ[n, Cv, 3], Y: ℝ[n, n, 4]): ℝ[n, n, Pb]:
+    q: ℝ[n, n, Pb] = zeros(n, n, Pb)
+    for i:ℕ(n):
+        for j:ℕ(n):
+            q[i, j, 0:Cs] = t0[j]
+            for c:ℕ(Cv):
+                q[i, j, Cs + c] = (Y[i, j, 1:4] @ t1[j, c]) / sqrt(3.0)
+    return q
+
+# Model Definition
+class NequIP(We: ℝ[s, Ce], Wa1: ℝ[Ce, Ce], Ra1: ℝ[K, Hr], Ra2: ℝ[Hr, Pa],
+             Wa2s: ℝ[Ce, Pb], Wa2v: ℝ[Ce, Cv], Wb1s: ℝ[Cs, Cs], Wb1v: ℝ[Cv, Cv],
+             Rb1: ℝ[K, Hr], Rb2: ℝ[Hr, Pb], Wb2: ℝ[Pb, Cs], Ws: ℝ[Ce, Cs, Cs], Wo: ℝ[Cs, 1], shifts: ℝ[s, 1]):
+    def λ(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N]) → ℝ:
+        Wsc = this.Ws
+        Wa2s = this.Wa2s
+        Wa2v = this.Wa2v
+        Wb1v = this.Wb1v
+        shifts = this.shifts
+        r = edge_vectors(x)
+        d = edge_lengths(r)
+        Ym = spherical_harmonics(r, d)
+        h = a @ this.We
+        φ: ℝ[N, N, K] = for i:ℕ(n) -> for j:ℕ(n) -> for k:ℕ(K) -> 2.0 * π / r_max ** 2 * ω[k] * sinc(ω[k] * d[i, j] / r_max) * fcut(d[i, j] / r_max)
+        u = h @ this.Wa1 / sqrt(Ce) / sqrt(avg_num_neighbors)
+        Ra = for i:ℕ(n) -> radial_mlp_a(φ[i], this.Ra1, this.Ra2)
+        m1: ℝ[N, Ce, 4] = for i:ℕ(n) -> for c:ℕ(Ce) -> for lm:ℕ(4) -> sum(for j:ℕ(n) -> adj[i, j] * Ra[i, j, order[lm] * Ce + c] * Ym[i, j, lm] * u[j, c])
+        z: ℝ[N, Pb] = silu(m1[:, :, 0] @ Wa2s / sqrt(Ce))
+        f0: ℝ[N, Cs] = z[:, 0:Cs]
+        g: ℝ[N, Cv] = z[:, Cs:Cs + Cv]
+        f1: ℝ[N, Cv, 3] = for i:ℕ(n) -> for c:ℕ(Cv) -> for μ:ℕ(3) -> g[i, c] * (m1[i, :, 1 + μ] @ Wa2v[:, c]) / sqrt(Ce)
+        t0: ℝ[N, Cs] = f0 @ this.Wb1s / sqrt(Cs) / sqrt(avg_num_neighbors)
+        t1: ℝ[N, Cv, 3] = for i:ℕ(n) -> for c:ℕ(Cv) -> for μ:ℕ(3) -> (f1[i, :, μ] @ Wb1v[:, c]) / sqrt(Cv) / sqrt(avg_num_neighbors)
+        Rb = for i:ℕ(n) -> radial_mlp_b(φ[i], this.Rb1, this.Rb2)
+        q = couple(t0, t1, Ym)
+        m2: ℝ[N, Pb] = for i:ℕ(n) -> for c:ℕ(Pb) -> sum(for j:ℕ(n) -> adj[i, j] * Rb[i, j, c] * q[i, j, c])
+        sc: ℝ[N, Cs] = for i:ℕ(n) -> for c:ℕ(Cs) -> sum(for v:ℕ(Ce) -> h[i, v] * (f0[i] @ Wsc[v, :, c])) / sqrt(Cs * Ce)
+        out: ℝ[N, Cs] = m2 @ this.Wb2 / sqrt(Pb) + sc
+        E = readout(out, this.Wo) * (a @ scales) + a @ shifts
+        zn: ℝ[N] = a @ z_table
+        Ez: ℝ = sum(for i:ℕ(n) -> sum(adj[i] * zbl(zn[i], zn, d[i])))
+        return sum(E) + Ez
+    def forces(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N]) → ℝ[N, 3]:
+        E: ℝ = this(a, x, adj)
+        return -∇(E, x)
+    def loss(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N], E_ref: ℝ, F_ref: ℝ[N, 3]) → ℝ:
+        E: ℝ = this(a, x, adj)
+        F: ℝ[N, 3] = -∇(E, x)
+        e_err: ℝ = (E - E_ref) / n
+        f_err: ℝ[N, 3] = F - F_ref
+        return energy_weight * e_err * e_err + force_weight * sum(f_err * f_err) / (3.0 * n)
+    def update_params(lr: ℝ, learnable_grads: ℝ[m]):
+        this.Wo = this.Wo - lr * learnable_grads[12]
+        this.shifts = this.shifts - lr * learnable_grads[13]
+    def train(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N], E_ref: ℝ, F_ref: ℝ[N, 3], epochs: ℕ, lr: ℝ) → ℝ:
+        total: ℝ = 0.0
+        for epoch:ℕ(epochs):
+            total = this.loss(a, x, adj, E_ref, F_ref)
+            learnable_grads: ℝ[m] = ∇(total, this.learnable_params)
+            this.update_params(lr, learnable_grads)
+        return total
+
+# numbers: ℝ[9] = [8.0, 1.0, 1.0, 8.0, 1.0, 1.0, 8.0, 1.0, 1.0]
+# positions: ℝ[9, 3] = [[0.0, 0.0, 0.0], [0.96, 0.0, 0.0], [-0.24, 0.93, 0.0], [3.0, 0.0, 0.0], [3.96, 0.0, 0.0], [2.76, 0.93, 0.0], [0.0, 3.0, 0.0], [0.96, 3.0, 0.0], [-0.24, 3.93, 0.0]]
+# a: ℝ[9, 89] = one_hot(numbers, z_table)
+# adj: ℝ[9, 9] = neighbors(positions)
+# We: ℝ[89, 32] ~ 𝒰(-0.1, 0.1, 89, 32)
+# Wa1: ℝ[32, 32] ~ 𝒰(-0.1, 0.1, 32, 32)
+# Ra1: ℝ[8, 128] ~ 𝒰(-0.1, 0.1, 8, 128)
+# Ra2: ℝ[128, 64] ~ 𝒰(-0.1, 0.1, 128, 64)
+# Wa2s: ℝ[32, 192] ~ 𝒰(-0.1, 0.1, 32, 192)
+# Wa2v: ℝ[32, 64] ~ 𝒰(-0.1, 0.1, 32, 64)
+# Wb1s: ℝ[128, 128] ~ 𝒰(-0.1, 0.1, 128, 128)
+# Wb1v: ℝ[64, 64] ~ 𝒰(-0.1, 0.1, 64, 64)
+# Rb1: ℝ[8, 128] ~ 𝒰(-0.1, 0.1, 8, 128)
+# Rb2: ℝ[128, 192] ~ 𝒰(-0.1, 0.1, 128, 192)
+# Wb2: ℝ[192, 128] ~ 𝒰(-0.1, 0.1, 192, 128)
+# Ws: ℝ[32, 128, 128] ~ 𝒰(-0.1, 0.1, 32, 128, 128)
+# Wo: ℝ[128, 1] ~ 𝒰(-0.1, 0.1, 128, 1)
+# shifts: ℝ[89, 1] ~ 𝒰(-0.1, 0.1, 89, 1)
+# model: NequIP = NequIP(We, Wa1, Ra1, Ra2, Wa2s, Wa2v, Wb1s, Wb1v, Rb1, Rb2, Wb2, Ws, Wo, shifts)
+# energy: ℝ = model(a, positions, adj)
+# forces: ℝ[9, 3] = model.forces(a, positions, adj)
+# print(energy)
+# print(forces)
