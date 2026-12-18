@@ -324,8 +324,8 @@ def mk_sym_normalize_value(num_atoms: int, max_degree: int) -> Expr:
 
     lctx, n_fv = LocalContext().push_local("n", INT)
     elems: List[Expr] = [n_fv]
-    m_lit = lctx.mk_lambda([n_fv], mk_vec_literal(INT, elems + [int_lit(0)] * (M - 1)))
-
+    m_lit = lctx.mk_lambda([n_fv],
+                           mk_vec_literal(INT, elems + [int_lit(0)] * (M - 1)))
 
     lctx, x = LocalContext().push_local("x", SYM)
     lctx, ihx = lctx.push_local("ihx", vec_m)
