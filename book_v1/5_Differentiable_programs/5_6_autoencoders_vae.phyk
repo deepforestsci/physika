@@ -52,4 +52,4 @@ class VariationalAutoEncoder(enc: Encoder, dec: Decoder, lat: ℝ):
         kl: ℝ = - 0.5 * sum(1.0 + this.lv - this.μ ** 2 - exp(this.lv))
         recon: ℝ = - sum(target * log(x_hat + 1e-7) + (1.0 - target) * log(1.0 - x_hat
         + 1e-7))
-        return recon + kl 
+        return recon + kl
