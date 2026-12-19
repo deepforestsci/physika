@@ -1287,19 +1287,20 @@ def expr_cond(node, ctx):
         (``T_REAL`` as a safe fallback).  Reports an error when the two
         operand types differ so type checker can continue.
     """
-    from physika.utils.type_checker_utils import type_to_str
+    from physika.utils.type_checker_utils import type_to_str, type_promotion
 
     op, left, right = node
     t1, s = infer_expr(left, ctx.env, ctx.s, ctx.func_env, ctx.class_env,
                        ctx.add_error)
     t2, s = infer_expr(right, ctx.env, s, ctx.func_env, ctx.class_env,
                        ctx.add_error)
+
     if t1 is not None:
         t1 = s.apply(cast(Type, t1))
     if t2 is not None:
         t2 = s.apply(cast(Type, t2))
 
-    if t1 != t2:
+    if t1 != t2 and type_promotion(t1, t2) is None:
         ctx.add_error(
             f"{type_to_str(t1)} is not comparable with {type_to_str(t2)} at '{op}' expression"  # noqa: E501
         )
