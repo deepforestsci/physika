@@ -1436,7 +1436,7 @@ class MacroExpander:
         out = {}
         hoist: Optional[list] = [] if "statements" in func_def else None
         for key, value in func_def.items():
-            if key == "body":
+            if key == "body": 
                 out[key] = self.expand(value, hoist)
             elif key in ("statements", "init_stmts", "loop_body"):
                 out[key] = self.expand_stmts(value)
