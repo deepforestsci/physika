@@ -53,3 +53,8 @@ print(print(abs_v))
 v_expr = (z + 2)
 abs_v_expr = torch.abs(v_expr if isinstance(v_expr, torch.Tensor) else torch.tensor(float(v_expr)))
 print(print(abs_v_expr))
+x̂ = 2.0
+ŷ = 3.0
+θ̂ = 4.0
+ẑ = ((x̂ + ŷ) + θ̂)
+print(print(ẑ))
