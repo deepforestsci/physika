@@ -53,9 +53,10 @@ def main():
         unit_errors = dim_analysis(unified_ast, cic_elab.state.env, func_sigs)
 
         if unit_errors:
-            print(f"{len(unit_errors)} dimensional analysis error(s) found.")
+            print(f"{len(unit_errors)} dimensional analysis error(s) found.",
+                  file=sys.stderr)
             for e in unit_errors:
-                print(f"  ✗ {e}")
+                print(f"  ✗ {e}", file=sys.stderr)
 
         # Kernel-verified equation solving
         solve_report = solve_equations(unified_ast, cic_elab.state.env)
@@ -68,11 +69,13 @@ def main():
         solved_bindings = solve_bindings(unified_ast, cic_elab.state.env)
 
         if cic_errors:
-            print(f"(CIC: {len(cic_errors)} construct(s) not fully verified "
-                  "yet; switching to HM type checking and standard codegen "
-                  "for those)")
+            print(
+                f"(CIC: {len(cic_errors)} construct(s) not fully verified "
+                "yet; switching to HM type checking and standard codegen "
+                "for those)",
+                file=sys.stderr)
             for e in cic_errors:
-                print(f"    - {e}")
+                print(f"    - {e}", file=sys.stderr)
 
         # 2. Fall back to the Hindley-Milner for terms that failed elaboration.
         type_status = TypeChecker(
@@ -97,7 +100,11 @@ def main():
         func_sigs=func_sigs,
         solve_bindings=solved_bindings,
     )
-    exec(generated_code, vars(physika.runtime))
+    try:
+        exec(generated_code, vars(physika.runtime))
+    except physika.runtime.InputError as e:
+        print(f"physika: stdin: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

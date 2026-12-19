@@ -9,6 +9,7 @@ import torch.optim as optim
 
 from physika.utils.print_utils import _from_torch, _infer_type
 import builtins
+import sys
 
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
@@ -222,7 +223,8 @@ def train(
         optimizer.step()
 
         if epoch % max(1, epochs // 10) == 0 or epoch == epochs - 1:
-            print(f"  Epoch {epoch}: Loss = {total_loss.item():.6f}")
+            builtins.print(f"  Epoch {epoch}: Loss = {total_loss.item():.6f}",
+                           file=sys.stderr)
 
     return trained_model
 
@@ -600,7 +602,9 @@ def simulate(
                     anim_state["request_record"] = False
                     anim_state["recording"] = True
                     anim_state["frames"].clear()
-                    print(f"[simulate] Recording GIF to {gif_name} ...")
+                    builtins.print(
+                        f"[simulate] Recording GIF to {gif_name} ...",
+                        file=sys.stderr)
 
                 trail_history.clear()
                 for i in range(len(xs)):
@@ -669,18 +673,20 @@ def simulate(
                                         anim_state["frames"],
                                         fps=30,
                                         loop=0)
-                        print(f"[simulate] GIF saved: {gif_name}")
+                        builtins.print(f"[simulate] GIF saved: {gif_name}",
+                                       file=sys.stderr)
                     except ImportError:
-                        print(
-                            "[simulate] Install imageio to save GIFs: pip install imageio"  # noqa: E501
-                        )
+                        builtins.print(
+                            "[simulate] Install imageio to save GIFs: pip install imageio",  # noqa: E501
+                            file=sys.stderr)
                     anim_state["frames"].clear()
 
             plotter.close()
         except ImportError:
             pass
         except Exception as e:
-            print(f"[simulate] PyVista animation error: {e}")
+            builtins.print(f"[simulate] PyVista animation error: {e}",
+                           file=sys.stderr)
 
 
 def animate(func: Any, *args: Any) -> None:
@@ -718,7 +724,8 @@ def animate(func: Any, *args: Any) -> None:
     import time as time_module
 
     if len(args) < 2:
-        print("[animate] Need at least time_min and time_max")
+        builtins.print("[animate] Need at least time_min and time_max",
+                       file=sys.stderr)
         return
 
     last_arg = args[-1]
@@ -932,9 +939,9 @@ def animate(func: Any, *args: Any) -> None:
         ani_ref[0] = ani
         plt.show()
     else:
-        print(
-            "[animate] No visualization backend available (install pyvista or matplotlib)"  # noqa: E501
-        )
+        builtins.print(
+            "[animate] No visualization backend available (install pyvista or matplotlib)",  # noqa: E501
+            file=sys.stderr)
 
 
 def random_complex(*shape, scale=0.1):
@@ -1061,3 +1068,60 @@ def detach_grad(x):
     True
     """
     return x.detach().requires_grad_(True)
+
+
+class InputError(ValueError):
+    """Data on stdin does not match the type it was declared with."""
+
+
+def _type_str(shape: Sequence[Union[int, str]]) -> str:
+    return "ℝ" if not shape else "ℝ[" + ", ".join(map(str, shape)) + "]"
+
+
+def stdin(shape: Union[Sequence[Union[int, str]], None] = None) -> Any:
+    """Read numbers from stdin, checked against the declared *shape*.
+
+    The input is an array literal such as ``[[1, 2], [3, 4]]``, or plain
+    text: numbers separated by spaces, tabs or commas, one row per line,
+    ``#`` starting a comment. *shape* holds the declared dimensions (ints
+    are fixed sizes, strs are names); without it the data keeps its own
+    shape. Returns a float for ``ℝ``, otherwise a tensor.
+    """
+    return read_value(sys.stdin.read(), shape)
+
+
+def read_value(text: str,
+               shape: Union[Sequence[Union[int, str]], None] = None,
+               sizes: Union[dict, None] = None) -> Any:
+    """Parse *text* by the rules of ``stdin``. Pass the same *sizes* to
+    several calls to make a dimension name agree across them."""
+    import ast
+    lines = [ln.split("#", 1)[0].strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if ln]
+    try:
+        if lines and lines[0].startswith("["):
+            data = ast.literal_eval(" ".join(lines))
+        else:
+            rows = [[float(t) for t in re.split(r"[,\s]+", ln) if t]
+                    for ln in lines]
+            numbers = [x for row in rows for x in row]
+            rank = len(shape) if shape is not None else (
+                0 if len(numbers) == 1 else
+                2 if len(rows) > 1 and any(len(row) > 1 for row in rows)
+                else 1)
+            data = (numbers[0] if rank == 0 and len(numbers) == 1 else
+                    rows if rank >= 2 else numbers)
+        value = torch.tensor(data,
+                             dtype=torch.get_default_dtype(),
+                             device=DEVICE)
+    except (ValueError, SyntaxError, TypeError) as e:
+        raise InputError(f"not an array of numbers ({e})") from None
+    if shape is not None:
+        sizes = {} if sizes is None else sizes
+        actual = list(value.shape)
+        if len(shape) != len(actual) or any(
+                sizes.setdefault(d, n) != n if isinstance(d, str) else d != n
+                for d, n in zip(shape, actual)):
+            raise InputError(f"expected {_type_str(shape)}, "
+                             f"got {_type_str(actual)}")
+    return value.item() if value.dim() == 0 else value

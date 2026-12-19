@@ -1,3 +1,4 @@
+import sys
 from typing import Dict, Optional, Set, Any
 from physika.core.torch_lowering import (lower, lower_expr,
                                          body_mutates_in_place)
@@ -254,6 +255,12 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
     needs_animate = any(
         ast_uses_func(stmt, "animate") for stmt in unified_ast["program"])
     needs_sympy = any(ast_uses_sympy(stmt) for stmt in unified_ast["program"])
+    needs_stdin = any(
+        ast_uses_func(stmt, "stdin")
+        for stmt in unified_ast["program"]) or any(
+            ast_uses_func(s, "stdin")
+            for f in unified_ast["functions"].values()
+            for s in [f.get("body"), *f.get("statements", [])])
 
     # Collect variables used as differentiation targets in grad() calls
     grad_target_vars: Set[str] = set()
@@ -310,6 +317,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
         imports.append("from physika.runtime import simulate")
     if needs_animate:
         imports.append("from physika.runtime import animate")
+    if needs_stdin:
+        imports.append("from physika.runtime import stdin")
     if needs_sympy:
         imports.append("import sympy as sp")
     code_lines.append("\n".join(imports))
@@ -368,7 +377,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
                 # Body is CIC verified but torch lowering failed
                 # fall back to the raw-AST codegen
                 if resolved is not None:
-                    print(f"  (CIC: lowering 'def {name}' failed ({e}); ")
+                    print(f"  (CIC: lowering 'def {name}' failed ({e}); ",
+                          file=sys.stderr)
                 fn_code = generate_function(name,
                                             func_def,
                                             dim_lets=func_dim_lets.get(name))
@@ -428,7 +438,8 @@ def from_ast_to_torch(unified_ast: Dict[str, Any],
             except Exception as e:
                 # statement is CIC verified but torch lowering failed
                 # fall back to the raw-AST codegen
-                print(f"  (CIC: lowering a program statement failed ({e}); ")
+                print(f"  (CIC: lowering a program statement failed ({e}); ",
+                      file=sys.stderr)
                 resolved_expr_code = None
         # else follows regular codegen
         stmt_code = generate_statement(stmt,
