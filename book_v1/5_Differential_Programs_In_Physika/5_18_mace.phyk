@@ -1,0 +1,289 @@
+# MACE
+
+# Loading the released MACE-MP-0 weights.
+# load_mace_weights is not a built-in Physika function. To use it, add this helper to physika/runtime.py:
+#
+# _MACE_URL = ("https://github.com/ACEsuit/mace-foundations/releases/download/"
+#              "mace_mp_0/2023-12-03-mace-128-L1_epoch-199.model")
+# _MACE_WEIGHTS = []
+#
+# def load_mace_weights(index):
+#     if not _MACE_WEIGHTS:
+#         import mace
+#         model = torch.hub.load_state_dict_from_url(_MACE_URL)
+#         state = model.state_dict()
+#
+#         def get(key, *shape):
+#             return state[key].reshape(*shape)
+#
+#         def radial(i, out):
+#             key = f"interactions.{i}.conv_tp_weights.layer"
+#             sizes = [(10, 64), (64, 64), (64, 64), (64, out)]
+#             return [get(key + f"{j}.weight", *size)
+#                     for j, size in enumerate(sizes)]
+#
+#         def product(i, k, n):
+#             key = f"products.{i}.symmetric_contractions.contractions.{k}."
+#             return [get(key + "weights.1", 89, 1, 128),
+#                     get(key + "weights.0", 89, n[0], 128),
+#                     get(key + "weights_max", 89, n[1], 128)]
+#
+#         u = "products.0.symmetric_contractions.contractions."
+#         message1 = get("interactions.0.linear.weight", 4, 128, 128)
+#         message2 = get("interactions.1.linear.weight", 10, 128, 128)
+#         w3j = "interactions.1.conv_tp._compiled_main_left_right._w3j_"
+#         product_linear = get("products.0.linear.weight", 2, 128, 128)
+#         up2 = get("interactions.1.linear_up.weight", 2, 128, 128)
+#         weights = ([model.atomic_numbers,
+#                     get("node_embedding.linear.weight", 89, 128),
+#                     get("interactions.0.linear_up.weight", 128, 128)]
+#                    + radial(0, 512) + [message1[j].T for j in range(4)]
+#                    + [get(u + "0.U_matrix_1", 16, 1),
+#                       get(u + "0.U_matrix_2", 16, 16, 4),
+#                       get(u + "0.U_matrix_3", 16, 16, 16, 23),
+#                       get(u + "1.U_matrix_1", 3, 16, 1),
+#                       get(u + "1.U_matrix_2", 3, 16, 16, 6),
+#                       get(u + "1.U_matrix_3", 3, 16, 16, 16, 51)]
+#                    + product(0, 0, (4, 23)) + product(0, 1, (6, 51))
+#                    + [get("interactions.0.skip_tp.weight", 128, 89, 128),
+#                       product_linear[0], product_linear[1].T,
+#                       get("readouts.0.linear.weight", 128, 1),
+#                       up2[0], up2[1].T]
+#                    + radial(1, 1280)
+#                    + [state[w3j + name] for name in
+#                       ("1_2_1", "1_1_2", "1_3_2", "1_2_3")]
+#                    + [message2[j].T for j in range(10)]
+#                    + product(1, 0, (4, 23))
+#                    + [get("interactions.1.skip_tp.weight", 128, 89, 128),
+#                       get("products.1.linear.weight", 128, 128),
+#                       get("readouts.1.linear_1.weight", 128, 16),
+#                       get("readouts.1.linear_2.weight", 16, 1),
+#                       get("atomic_energies_fn.atomic_energies", 89, 1)])
+#         dtype = torch.get_default_dtype()
+#         _MACE_WEIGHTS.extend(w.to(dtype).contiguous() for w in weights)
+#     return _MACE_WEIGHTS[int(index)]
+#
+# The weights of the first layer are then loaded as follows.
+# z_table: ℝ[89] = load_mace_weights(0)
+# We: ℝ[89, 128] = load_mace_weights(1)
+# Wu: ℝ[128, 128] = load_mace_weights(2)
+# W1: ℝ[10, 64] = load_mace_weights(3)
+# W2: ℝ[64, 64] = load_mace_weights(4)
+# W3: ℝ[64, 64] = load_mace_weights(5)
+# W4: ℝ[64, 512] = load_mace_weights(6)
+# Cg1: ℝ[16, 1] = load_mace_weights(11)
+# Cg2: ℝ[16, 16, 4] = load_mace_weights(12)
+# Cg3: ℝ[16, 16, 16, 23] = load_mace_weights(13)
+# wp1: ℝ[89, 1, 128] = load_mace_weights(17)
+# wp2: ℝ[89, 4, 128] = load_mace_weights(18)
+# wp3: ℝ[89, 23, 128] = load_mace_weights(19)
+# Ws: ℝ[128, 89, 128] = load_mace_weights(23)
+# Wp: ℝ[128, 128] = load_mace_weights(24)
+# Wo: ℝ[128, 1] = load_mace_weights(26)
+# WA: ℝ[4, 128, 128] = zeros(4, 128, 128)
+# WA[0] = load_mace_weights(7)
+# WA[1] = load_mace_weights(8)
+# WA[2] = load_mace_weights(9)
+# WA[3] = load_mace_weights(10)
+# wp: ℝ[3, 89, 23, 128] = zeros(3, 89, 23, 128)
+# wp[0, :, 0:1, :] = wp1
+# wp[1, :, 0:4, :] = wp2
+# wp[2] = wp3
+# atomic_energies: ℝ[89, 1] = load_mace_weights(54)
+# Replace z_table, Cg1, Cg2 and Cg3 in the setup by their load_mace_weights lines above, and pass
+# MACE(We, Wu, W1, W2, W3, W4, WA, wp, Ws, Wp, Wo). Then the class gives the first-layer readout of MACE-MP-0.
+
+# Setup
+n: ℕ = 3       # atoms (water)
+s: ℕ = 89      # elements
+C: ℕ = 128     # channels
+K: ℕ = 10      # radial basis functions
+H: ℕ = 64      # radial network hidden size
+P: ℕ = 512     # radial outputs
+lmax: ℕ = 4    # rotation orders l = 0..3
+D: ℕ = 16      # components of A, 1 + 3 + 5 + 7
+nu: ℕ = 3      # correlation order
+pmax: ℕ = 23   # largest number of coupling paths
+
+π: ℝ = 3.141592653589793
+r_cut: ℝ = 6.0
+p_env: ℝ = 5.0
+num_bessel: ℝ = 10.0
+radial_hidden: ℝ = 64.0
+silu_norm: ℝ = 1.679176792
+avg_num_neighbors: ℝ = 61.964672446250916
+scale: ℝ, shift: ℝ = 0.8041538754478097, 0.16409696359187365
+energy_weight: ℝ = 1.0
+force_weight: ℝ = 1.0
+
+z_table: ℝ[s] = for z:ℕ(s) -> z + 1.0
+atomic_energies: ℝ[s, 1] = zeros(s, 1)
+order: ℝ[16] = [0, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3]   # order l of each component of A
+paths: ℝ[3] = [1, 4, 23]   # coupling paths of correlation order 1, 2, 3
+
+# Generalized Clebsch-Gordan tensors (placeholders here, e3nn values in the full model)
+Cg1 = exp(zeros(16, 1)) / 128.0
+Cg2 = exp(zeros(16, 16, 4)) / 128.0
+Cg3 = exp(zeros(16, 16, 16, 23)) / 128.0
+
+# Helper Functions
+def one_hot(numbers: ℝ[n], table: ℝ[s]): ℝ[n, s]:
+    encoding: ℝ[n, s] = zeros(n, s)
+    for atom:ℕ(n):
+        for species:ℕ(s):
+            if numbers[atom] == table[species]:
+                encoding[atom, species] = 1.0
+    return encoding
+
+def neighbors(x: ℝ[n, 3]): ℝ[n, n]:
+    adj: ℝ[n, n] = zeros(n, n)
+    for i:ℕ(n):
+        for j:ℕ(n):
+            distance: ℝ = sqrt(sum((x[j] - x[i]) ** 2))
+            if distance > 0.0:
+                if distance < r_cut:
+                    adj[i, j] = 1.0
+    return adj
+
+def edge_vectors(x: ℝ[n, 3]): ℝ[n, n, 3]:
+    row: ℝ[1, n] = exp(zeros(1, n))
+    r: ℝ[n, n, 3] = zeros(n, n, 3)
+    for k:ℕ(3):
+        col: ℝ[n, 1] = x[:, k:k + 1]
+        r[:, :, k] = col @ row - rowᵀ @ colᵀ
+    return r
+
+def edge_lengths(r: ℝ[n, n, 3]): ℝ[n, n]:
+    dx: ℝ[n, n], dy: ℝ[n, n], dz: ℝ[n, n] = r[:, :, 0], r[:, :, 1], r[:, :, 2]
+    return sqrt(dx * dx + dy * dy + dz * dz + 1e-12)
+
+def radial_embedding(lengths: ℝ[n]): ℝ[n, K]:
+    edge_feats: ℝ[n, K] = zeros(n, K)
+    x: ℝ[n] = lengths / r_cut
+    f_cut: ℝ[n] = 1.0 - (p_env + 1.0) * (p_env + 2.0) / 2.0 * x ** p_env + p_env * (p_env + 2.0) * x ** (p_env + 1.0) - p_env * (p_env + 1.0) / 2.0 * x ** (p_env + 2.0)
+    for k:ℕ(K):
+        edge_feats[:, k] = sqrt(2.0 / r_cut) * sin((k + 1.0) * π * lengths / r_cut) / lengths * f_cut
+    return edge_feats
+
+def Y0(vectors: ℝ[n, 3], lengths: ℝ[n]): ℝ[n, 1]:
+    results: ℝ[n, 1] = exp(zeros(n, 1))
+    return results
+
+def Y1(vectors: ℝ[n, 3], lengths: ℝ[n]): ℝ[n, 3]:
+    results: ℝ[n, 3] = zeros(n, 3)
+    x: ℝ[n], y: ℝ[n], z: ℝ[n] = vectors[:, 0] / lengths, vectors[:, 1] / lengths, vectors[:, 2] / lengths
+    results[:, 0] = sqrt(3.0) * x
+    results[:, 1] = sqrt(3.0) * y
+    results[:, 2] = sqrt(3.0) * z
+    return results
+
+def Y2(vectors: ℝ[n, 3], lengths: ℝ[n]): ℝ[n, 5]:
+    results: ℝ[n, 5] = zeros(n, 5)
+    x: ℝ[n], y: ℝ[n], z: ℝ[n] = vectors[:, 0] / lengths, vectors[:, 1] / lengths, vectors[:, 2] / lengths
+    results[:, 0] = sqrt(15.0) * x * z
+    results[:, 1] = sqrt(15.0) * x * y
+    results[:, 2] = sqrt(5.0) * (y * y - 0.5 * (x * x + z * z))
+    results[:, 3] = sqrt(15.0) * y * z
+    results[:, 4] = sqrt(15.0) / 2.0 * (z * z - x * x)
+    return results
+
+def Y3(vectors: ℝ[n, 3], lengths: ℝ[n]): ℝ[n, 7]:
+    results: ℝ[n, 7] = zeros(n, 7)
+    x: ℝ[n], y: ℝ[n], z: ℝ[n] = vectors[:, 0] / lengths, vectors[:, 1] / lengths, vectors[:, 2] / lengths
+    results[:, 0] = sqrt(35.0 / 8.0) * (3.0 * x * z * z - x * x * x)
+    results[:, 1] = sqrt(105.0) * x * y * z
+    results[:, 2] = sqrt(21.0 / 8.0) * x * (4.0 * y * y - x * x - z * z)
+    results[:, 3] = sqrt(7.0) / 2.0 * y * (2.0 * y * y - 3.0 * x * x - 3.0 * z * z)
+    results[:, 4] = sqrt(21.0 / 8.0) * z * (4.0 * y * y - x * x - z * z)
+    results[:, 5] = sqrt(105.0) / 2.0 * y * (z * z - x * x)
+    results[:, 6] = sqrt(35.0 / 8.0) * (z * z * z - 3.0 * x * x * z)
+    return results
+
+def spherical_harmonics(vectors: ℝ[n, 3], lengths: ℝ[n]): ℝ[n, D]:
+    edge_attrs: ℝ[n, D] = zeros(n, D)
+    edge_attrs[:, 0:1] = Y0(vectors, lengths)
+    edge_attrs[:, 1:4] = Y1(vectors, lengths)
+    edge_attrs[:, 4:9] = Y2(vectors, lengths)
+    edge_attrs[:, 9:16] = Y3(vectors, lengths)
+    return edge_attrs
+
+def silu(x: ℝ[e, h]): ℝ[e, h]:
+    return silu_norm * x / (1.0 + exp(-x))
+
+def radial_mlp(edge_feats: ℝ[e, K], w1: ℝ[K, H], w2: ℝ[H, H], w3: ℝ[H, H], w4: ℝ[H, P]): ℝ[e, P]:
+    h1: ℝ[e, H] = silu(edge_feats @ w1 / sqrt(num_bessel))
+    h2: ℝ[e, H] = silu(h1 @ w2 / sqrt(radial_hidden))
+    h3: ℝ[e, H] = silu(h2 @ w3 / sqrt(radial_hidden))
+    return h3 @ w4 / sqrt(radial_hidden)
+
+def skip_tp(h: ℝ[n, C], a: ℝ[n, s], w: ℝ[C, s, C]): ℝ[n, C]:
+    sc: ℝ[n, C] = zeros(n, C)
+    for q:ℕ(s):
+        sc = sc + a[:, q:q + 1] * (h @ w[:, q, :])
+    return sc / sqrt(C * s)
+
+# Model Definition
+class MACE(We: ℝ[s, C], Wu: ℝ[C, C], W1: ℝ[K, H], W2: ℝ[H, H], W3: ℝ[H, H], W4: ℝ[H, P],
+           WA: ℝ[lmax, C, C], w: ℝ[nu, s, pmax, C], Ws: ℝ[C, s, C], Wp: ℝ[C, C], Wo: ℝ[C, 1]):
+    def λ(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N]) → ℝ:
+        h = a @ this.We / sqrt(s)
+        u = h @ this.Wu / sqrt(C)
+        r = edge_vectors(x)
+        d = edge_lengths(r)
+        Rc: ℝ[N, N, P] = for i:ℕ(n) -> radial_mlp(radial_embedding(d[i]), this.W1, this.W2, this.W3, this.W4)
+        Ym = for i:ℕ(n) -> spherical_harmonics(r[i], d[i])
+        A: ℝ[N, C, D] = for i:ℕ(n) -> for c:ℕ(C) -> for lm:ℕ(D) -> sum(for j:ℕ(n) -> adj[i, j] * Rc[i, j, order[lm] * C + c] * Ym[i, j, lm] * u[j, c]) / avg_num_neighbors
+        WA = this.WA
+        Am: ℝ[N, C, D] = for i:ℕ(n) -> for c:ℕ(C) -> for lm:ℕ(D) -> (WA[order[lm], c] @ A[i, :, lm]) / sqrt(C)
+        B1 = for i:ℕ(n) -> for c:ℕ(C) -> for η:ℕ(paths[0]) -> sum(for α:ℕ(D) -> Am[i, c, α] * Cg1[α, η])
+        B2 = for i:ℕ(n) -> for c:ℕ(C) -> for η:ℕ(paths[1]) -> sum(for α:ℕ(D) -> Am[i, c, α] * (Am[i, c] @ Cg2[α, :, η]))
+        B3 = for i:ℕ(n) -> for c:ℕ(C) -> for η:ℕ(paths[2]) -> sum(for α:ℕ(D) -> Am[i, c, α] * ((Am[i, c] @ Cg3[α, :, :, η]) @ Am[i, c]))
+        W = this.w
+        m: ℝ[N, C] = for i:ℕ(n) -> for c:ℕ(C) -> sum(for η:ℕ(paths[0]) -> (a[i] @ W[0, :, η, c]) * B1[i, c, η]) + sum(for η:ℕ(paths[1]) -> (a[i] @ W[1, :, η, c]) * B2[i, c, η]) + sum(for η:ℕ(paths[2]) -> (a[i] @ W[2, :, η, c]) * B3[i, c, η])
+        h = m @ this.Wp / sqrt(C) + skip_tp(h, a, this.Ws)
+        return sum(h @ this.Wo) / sqrt(C)
+    def forces(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N]) → ℝ[N, 3]:
+        E: ℝ = this(a, x, adj)
+        return -∇(E, x)
+    def loss(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N], E_ref: ℝ, F_ref: ℝ[N, 3]) → ℝ:
+        E: ℝ = this(a, x, adj)
+        F: ℝ[N, 3] = -∇(E, x)
+        e_err: ℝ = (E - E_ref) / n
+        f_err: ℝ[N, 3] = F - F_ref
+        return energy_weight * e_err * e_err + force_weight * sum(f_err * f_err) / (3.0 * n)
+    def update_params(lr: ℝ, learnable_grads: ℝ[m]):
+        this.Wp = this.Wp - lr * learnable_grads[9]
+        this.Wo = this.Wo - lr * learnable_grads[10]
+    def train(a: ℝ[N, s], x: ℝ[N, 3], adj: ℝ[N, N], E_ref: ℝ, F_ref: ℝ[N, 3], epochs: ℕ, lr: ℝ) → ℝ:
+        total: ℝ = 0.0
+        for epoch:ℕ(epochs):
+            total = this.loss(a, x, adj, E_ref, F_ref)
+            learnable_grads: ℝ[m] = ∇(total, this.learnable_params)
+            this.update_params(lr, learnable_grads)
+        return total
+
+def mace_energy(layer1: MACE, layer2: MACE, a: ℝ[n, s], x: ℝ[n, 3], adj: ℝ[n, n]): ℝ:
+    num_atoms: ℝ = n * 1.0
+    node_energies: ℝ = layer1(a, x, adj)
+    node_energies2: ℝ = layer2(a, x, adj)
+    energy: ℝ = sum(a @ atomic_energies) + scale * (node_energies + node_energies2) + shift * num_atoms
+    return energy
+
+# numbers: ℝ[3] = [8.0, 1.0, 1.0]
+# positions: ℝ[3, 3] = [[0.0, 0.0, 0.0], [1.3035, 0.121, -0.0361], [0.0387, 1.0143, -0.0409]]
+# a: ℝ[3, 89] = one_hot(numbers, z_table)
+# adj: ℝ[3, 3] = neighbors(positions)
+# We: ℝ[89, 128] ~ 𝒰(-0.1, 0.1, 89, 128)
+# Wu: ℝ[128, 128] ~ 𝒰(-0.1, 0.1, 128, 128)
+# W1: ℝ[10, 64] ~ 𝒰(-0.1, 0.1, 10, 64)
+# W2: ℝ[64, 64] ~ 𝒰(-0.1, 0.1, 64, 64)
+# W3: ℝ[64, 64] ~ 𝒰(-0.1, 0.1, 64, 64)
+# W4: ℝ[64, 512] ~ 𝒰(-0.1, 0.1, 64, 512)
+# WA: ℝ[4, 128, 128] ~ 𝒰(-0.1, 0.1, 4, 128, 128)
+# wp: ℝ[3, 89, 23, 128] ~ 𝒰(-0.1, 0.1, 3, 89, 23, 128)
+# Ws: ℝ[128, 89, 128] ~ 𝒰(-0.1, 0.1, 128, 89, 128)
+# Wp: ℝ[128, 128] ~ 𝒰(-0.1, 0.1, 128, 128)
+# Wo: ℝ[128, 1] ~ 𝒰(-0.1, 0.1, 128, 1)
+# model: MACE = MACE(We, Wu, W1, W2, W3, W4, WA, wp, Ws, Wp, Wo)
+# forces: ℝ[3, 3] = model.forces(a, positions, adj)
+# print(forces)
