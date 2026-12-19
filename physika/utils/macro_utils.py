@@ -982,7 +982,7 @@ def realize(stmt: tuple, like: tuple) -> tuple:
     (top level or for body).
 
     Parameters
-    ----------
+    ---------- 
     stmt : tuple
         Statement of a filled template, or of the caller's
         block.
