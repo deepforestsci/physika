@@ -1,0 +1,10 @@
+class Particle2d:
+    pos, vel : ℝ[2]
+    mass : ℝ
+    def kinetic_energy() : ℝ:
+        return 0.5 * this.mass * sum(this.vel * this.vel)
+    def step(force : ℝ[2], dt : ℝ) : Particle2d:
+        acc : ℝ[2] = force * (1.0 / this.mass)
+        new_vel : ℝ[2] = this.vel + acc * dt
+        new_pos : ℝ[2] = this.pos + this.vel * dt
+        return Particle2d(new_pos, new_vel, this.mass)
