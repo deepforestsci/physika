@@ -57,7 +57,7 @@ dx = (lx / (nx - 1))
 x = linspace(0, lx, nx)
 true_alpha = 0.4
 fourier = 0.49
-dt = (((fourier * dx) ** 2) / true_alpha)
+dt = ((fourier * (dx ** 2)) / true_alpha)
 nt = 100
 T0 = zero_1d_array(nx)
 for i in range(int(0), int(nx)):

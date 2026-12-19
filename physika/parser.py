@@ -1377,32 +1377,49 @@ def p_expr_term(p):
 
 
 def p_term_binop(p):
-    """term : term TIMES factor
-            | term DIVIDE factor
-            | term MOD factor
-            | term MATMUL factor
-            | term POWER factor"""
-    # Binary operations using ``*``, ``/``, ``%``, ``@`` and ``**`` symbols,
+    """term : term TIMES power
+            | term DIVIDE power
+            | term MOD power
+            | term MATMUL power"""
+    # Binary operations using ``*``, ``/``, ``%``, ``@`` symbols,
     # all left-associative at the same precedence level.
     # Example:
     #   a * b / c   ->   (a * b) / c
     #   a % b * c   ->   (a % b) * c
     # Parameters:
     #   p[1] - left term
-    #   p[2] - operator token ("*", "/", "%", "@" or "**")
+    #   p[2] - operator token ("*", "/", "%", "@")
     #   p[3] - right factor
     # Returns:
-    #   ("mul" | "div" | "mod" | "matmul" | "pow", left, right)
+    #   ("mul" | "div" | "mod" | "matmul" , left, right)
     if p[2] == "*":
         p[0] = ("mul", p[1], p[3])
     elif p[2] == "/":
         p[0] = ("div", p[1], p[3])
     elif p[2] == "%":
         p[0] = ("mod", p[1], p[3])
-    elif p[2] == "**":
-        p[0] = ("pow", p[1], p[3])
     else:  # @
         p[0] = ("matmul", p[1], p[3])
+
+
+def p_term_power(p):
+    """term : power"""
+    p[0] = p[1]
+
+
+def p_power_pow(p):
+    """power : factor POWER power"""
+    p[0] = ("pow", p[1], p[3])
+
+
+def p_power_neg(p):
+    """power : MINUS power"""
+    p[0] = ("neg", p[2])
+
+
+def p_power_factor(p):
+    """power : factor"""
+    p[0] = p[1]
 
 
 # Factors
