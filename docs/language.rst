@@ -1472,6 +1472,12 @@ Physika supports mathematical operator symbols for expressing mathematical opera
    * - ``|..|``
      - U+007C
      - VERTICAL LINE (used as a pair for absolute value)
+   * - ``|..|``
+     - U+007C
+     - VERTICAL LINE (used as a pair for absolute value)
+   * - ``||..||``
+     - U+007C
+     - double vertical lines (L2 norm)
 
 
 Import statements
