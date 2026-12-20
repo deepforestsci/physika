@@ -932,7 +932,7 @@ def p_unit_term_pow_neg(p):
 
 
 def p_statement_assign(p):
-    """statement : ID EQUALS expr"""
+    """statement : ID EQUALS expr NEWLINE"""
     name = p[1]
     expr_ast = p[3]  # This is now an AST
 
@@ -1197,6 +1197,11 @@ def p_func_expr_minus(p):
     p[0] = ("sub", p[1], p[3])
 
 
+def p_func_expr_mul(p):
+    """func_expr : func_expr func_term"""
+    p[0] = ("mul", p[1], p[2])
+
+
 def p_func_expr_term(p):
     """func_expr : func_term"""
     p[0] = p[1]
@@ -1369,6 +1374,11 @@ def p_expr_plus(p):
 def p_expr_minus(p):
     """expr : expr MINUS term"""
     p[0] = ("sub", p[1], p[3])
+
+
+def p_expr_mul(p):
+    """expr : expr term"""
+    p[0] = ("mul", p[1], p[2])
 
 
 def p_expr_term(p):
