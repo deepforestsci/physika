@@ -1,0 +1,195 @@
+# 6.11 Molecular Fingerprints
+#
+# A molecule is a graph: atom a carries its atomic number z[a], and the
+# bond-order matrix A has A[a, b] = 1 for a single bond, 1.5 for an aromatic
+# bond and 0 when a and b are not bonded. A fingerprint turns this graph,
+# whatever its size, into a vector of fixed length S.
+
+physika.seed(0)
+
+S: ℕ = 64    # fingerprint length
+ρ: ℕ = 2     # radius: rounds of neighbour aggregation
+D: ℕ = 5     # possible atom degrees 0..4
+F: ℕ = 4     # atom feature size
+
+# methane: C0 bonded to H1..H4
+z_CH4: ℝ[5] = [6.0, 1.0, 1.0, 1.0, 1.0]
+A_CH4: ℝ[5, 5] = [[0.0, 1.0, 1.0, 1.0, 1.0],
+                  [1.0, 0.0, 0.0, 0.0, 0.0],
+                  [1.0, 0.0, 0.0, 0.0, 0.0],
+                  [1.0, 0.0, 0.0, 0.0, 0.0],
+                  [1.0, 0.0, 0.0, 0.0, 0.0]]
+
+# benzene: aromatic ring C0..C5, H6..H11 with H(k+6) on Ck
+z_C6H6: ℝ[12] = [6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+A_C6H6: ℝ[12, 12] = [[0.0, 1.5, 0.0, 0.0, 0.0, 1.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                     [1.5, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+
+# toluene: benzene ring C0..C5 with a methyl carbon C6 on C0,
+# ring hydrogens H7..H11 on C1..C5 and methyl hydrogens H12..H14 on C6
+z_C7H8: ℝ[15] = [6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+A_C7H8: ℝ[15, 15] = [[0.0, 1.5, 0.0, 0.0, 0.0, 1.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 1.5, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                     [1.5, 0.0, 0.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+                     [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                     [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+
+# 1 where atoms a and b are bonded, whatever the bond order. A bond order is
+# 0 or at least 1, so 2A / (A + 1) is 0 or lies in [1, 2), and x - x % 1
+# keeps its integer part.
+def adjacency(A: ℝ[n, n]): ℝ[n, n]:
+    x: ℝ[n, n] = 2.0 * A / (A + 1.0)
+    return x - x % 1.0
+
+# 1 for heavy atoms, 0 for hydrogen: the same trick on z - 1
+def heavy(z: ℝ[n]): ℝ[n]:
+    x: ℝ[n] = 2.0 * (z - 1.0) / z
+    return x - x % 1.0
+
+# atom invariants, one row per atom:
+# [atomic number, heavy-atom neighbours, hydrogens, total bond order]
+def invariants(z: ℝ[n], A: ℝ[n, n]): ℝ[n, 4]:
+    B: ℝ[n, n] = adjacency(A)
+    h: ℝ[n] = heavy(z)
+    U: ℝ[n, 4] = zeros(n, 4)
+    for a: ℕ(n):
+        U[a] = [z[a], B[a] @ h, B[a] @ (1.0 - h), sum(A[a])]
+    return U
+
+# hash a pair of integers to an integer in [0, 2039).
+# 2039 is prime and 2039 % 3 = 2, so cubing mod 2039 is one-to-one, and
+# every intermediate stays below 2^23, where float32 holds integers exactly.
+def hash(v: ℝ[2]): ℝ:
+    h: ℝ = (v[0] * 521.0 + v[1] + 1.0) % 2039.0
+    return (h * h % 2039.0) * h % 2039.0
+
+# initial identifier of an atom, from its invariants u
+def g(u: ℝ[4]): ℝ:
+    return hash([hash([u[0], u[1]]), hash([u[2], 2.0 * u[3]])])
+
+# [own identifier, identifier of the neighbourhood]. Summing the hashed
+# (bond order, neighbour) pairs makes the result independent of atom order.
+def neighbors(A: ℝ[n, n], r: ℝ[n], a: ℕ): ℝ[2]:
+    vec: ℝ[2] = zeros(2)
+    vec[0] = r[a]
+    for b: ℕ(n):
+        if A[a, b] > 0.0:
+            vec[1] = (vec[1] + hash([2.0 * A[a, b], r[b]])) % 2039.0
+    return vec
+
+# Tanimoto similarity: shared bits / bits set in either
+def tanimoto(x: ℝ[k], y: ℝ[k]): ℝ:
+    both: ℝ = sum(x * y)
+    return both / (sum(x) + sum(y) - both)
+
+class CircularFingerprint(ρ: ℕ, S: ℕ):
+    def λ(z: ℝ[n], A: ℝ[n, n]) → ℝ[S]:
+        U: ℝ[n, 4] = invariants(z, A)
+        f: ℝ[S] = zeros(S)
+        r: ℝ[n] = zeros(n)
+        for a: ℕ(n):
+            r[a] = g(U[a])
+            if z[a] > 1.0:
+                f[r[a] % S] = 1.0
+        for L: ℕ(ρ):
+            r_new: ℝ[n] = zeros(n)
+            for a: ℕ(n):
+                vec: ℝ[2] = neighbors(A, r, a)
+                r_new[a] = hash(vec)
+                if z[a] > 1.0:
+                    f[r_new[a] % S] = 1.0
+            r = r_new
+        return f
+
+# ECFP4 (diameter 4 = radius 2)
+ecfp4: CircularFingerprint = CircularFingerprint(2, S)
+f_CH4: ℝ[S] = ecfp4(z_CH4, A_CH4)
+f_C6H6: ℝ[S] = ecfp4(z_C6H6, A_C6H6)
+f_C7H8: ℝ[S] = ecfp4(z_C7H8, A_C7H8)
+
+# number of bits set
+sum(f_CH4)
+sum(f_C6H6)
+sum(f_C7H8)
+
+# similarity to itself, to toluene (shares benzene's ring), and of methane
+tanimoto(f_C6H6, f_C6H6)
+tanimoto(f_C6H6, f_C7H8)
+tanimoto(f_CH4, f_C6H6)
+tanimoto(f_CH4, f_C7H8)
+
+# Neural graph fingerprint: the hash becomes a learned layer σ(v H) and the
+# bit write becomes a softmax, so the fingerprint is differentiable and can be
+# trained end to end to predict a property of the molecule.
+
+def sigmoid(x: ℝ[k]): ℝ[k]:
+    return 1.0 / (1.0 + exp(0.0 - x))
+
+def softmax(x: ℝ[k]): ℝ[k]:
+    e: ℝ[k] = exp(x)
+    return e / sum(e)
+
+class NeuralGraphFingerprint(ρ: ℕ, H: ℝ[ρ, D, F, F], W: ℝ[ρ, F, S], w: ℝ[S]):
+    def λ(z: ℝ[n], A: ℝ[n, n]) → ℝ[S]:
+        B: ℝ[n, n] = adjacency(A)
+        h: ℝ[n] = heavy(z)
+        f: ℝ[S] = zeros(S)
+        r: ℝ[n, F] = 0.25 * invariants(z, A)
+        for L: ℕ(ρ):
+            v: ℝ[n, F] = r + B @ r
+            r_new: ℝ[n, F] = zeros(n, F)
+            for a: ℕ(n):
+                # weights chosen by the atom's degree (number of neighbours)
+                ra = sigmoid(v[a] @ H[L, sum(B[a])])
+                r_new[a] = ra
+                f = f + h[a] * softmax(ra @ W[L])
+            r = r_new
+        return f
+    def predict(z: ℝ[n], A: ℝ[n, n]) → ℝ:
+        return this(z, A) @ w
+    def step(z: ℝ[n], A: ℝ[n, n], y: ℝ, lr: ℝ) → ℝ:
+        e: ℝ = this.predict(z, A) - y
+        Δ = ∇(e * e, this.learnable_params)
+        this.H = this.H - lr * Δ[0]
+        this.W = this.W - lr * Δ[1]
+        this.w = this.w - lr * Δ[2]
+        return e * e
+
+H: ℝ[ρ, D, F, F] ~ 𝒩(0.0, 1.0, ρ, D, F, F)
+W: ℝ[ρ, F, S] ~ 𝒩(0.0, 1.0, ρ, F, S)
+w: ℝ[S] = zeros(S)
+ngf: NeuralGraphFingerprint = NeuralGraphFingerprint(ρ, H, W, w)
+
+def epoch(m: NeuralGraphFingerprint, z1: ℝ[p], A1: ℝ[p, p], z2: ℝ[q], A2: ℝ[q, q],
+          z3: ℝ[t], A3: ℝ[t, t], lr: ℝ): ℝ:
+    return (m.step(z1, A1, 1.117, lr) + m.step(z2, A2, 3.532, lr)
+            + m.step(z3, A3, 3.838, lr))
+
+for k: ℕ(200):
+    loss = epoch(ngf, z_CH4, A_CH4, z_C6H6, A_C6H6, z_C7H8, A_C7H8, 0.002)
+loss
+
+# predictions after training (targets 1.117, 3.532, 3.838)
+ngf.predict(z_CH4, A_CH4)
+ngf.predict(z_C6H6, A_C6H6)
+ngf.predict(z_C7H8, A_C7H8)
