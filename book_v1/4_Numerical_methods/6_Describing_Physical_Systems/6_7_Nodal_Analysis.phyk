@@ -1,0 +1,69 @@
+# ----------------------------------------------------------------------
+#  Wheatstone bridge by differentiable nodal analysis
+#
+#    The solver is the one from nodal_analysis.phyk:
+#
+#        A(e, p) = δ(a, p) − δ(b, p)                    incidence
+#        G[p, q] = Σ_k A(e_k, p) A(e_k, q) / r_k        conductance
+#        I[p]    = −Σ_s A(e_s, p) J_s                   injected current
+#        G V     = I                                    Kirchhoff's law
+#
+#    The battery (V_s, internal resistance R_s) enters as its Norton
+#    equivalent: a current J = V_s / R_s in parallel with R_s.
+# ----------------------------------------------------------------------
+
+def δ(x: ℝ, y: ℝ): ℝ:
+    if x == y:
+        return 1.0
+    else:
+        return 0.0
+
+# +1 if branch e leaves node p, −1 if it enters p
+def A(e: ℝ[2], p: ℝ): ℝ:
+    return δ(e[0], p) - δ(e[1], p)
+
+# Gauss–Jordan elimination  (G is SPD: no pivoting)
+def gauss_jordan(n: ℕ, ν: ℝ[n],
+                 G: ℝ[n, n], I: ℝ[n]): ℝ[n]:
+    for c: ℕ(n):
+        f: ℝ[n] = for p: ℕ(n) → (
+            (G[p, c] - δ(ν[p], ν[c])) / G[c, c])
+        I = for p: ℕ(n) → I[p] - f[p] * I[c]
+        G = for p: ℕ(n) → for q: ℕ(n) → (
+            G[p, q] - f[p] * G[c, q])
+    return I
+
+# ν: node labels,  E, r: resistor branches and values,
+# S, J: source branches and currents
+def nodal_analysis(n: ℕ, ν: ℝ[n],
+                   m: ℕ, E: ℝ[m, 2], r: ℝ[m],
+                   s: ℕ, S: ℝ[s, 2], J: ℝ[s]): ℝ[n]:
+    G: ℝ[n, n] = for p: ℕ(n) → for q: ℕ(n) → sum(
+        for k: ℕ(m) → A(E[k], ν[p]) * A(E[k], ν[q]) / r[k])
+    I: ℝ[n] = for p: ℕ(n) → 0.0 - sum(
+        for k: ℕ(s) → A(S[k], ν[p]) * J[k])
+    return gauss_jordan(n, ν, G, I)
+
+nodes: ℝ[3] = [1, 2, 3]
+
+#                     R₁      R₂      R₃      R_4     R_g     R_s
+resistors: ℝ[6, 2] = [[1, 2], [2, 0], [1, 3], [3, 0], [2, 3], [1, 0]]
+r: ℝ[6] =             [1000.0, 2000.0, 1000.0, 2000.0, 50.0,   1.0]     # Ω
+
+Vs: ℝ = 10.0                                              # V
+sources: ℝ[1, 2] = [[0, 1]]
+J: ℝ[1] = [10.0]                                          # A = V_s / R_s
+
+nodal_analysis(3, nodes, 6, resistors, r, 1, sources, J)
+
+
+
+# -- Sensitivity: how much the galvanometer current moves per ohm ------
+
+def I_g(r: ℝ[6]): ℝ:
+    Js: ℝ[1] = [1.0] * (Vs / r[5])
+    V: ℝ[3] = nodal_analysis(3, nodes, 6, resistors, r, 1, sources, Js)
+    return (V[1] - V[2]) / r[4]
+
+dIg_dr: ℝ[6] = grad(I_g(r), r)          # A/Ω, order R₁ R₂ R₃ R_4 R_g R_s
+dIg_dr
