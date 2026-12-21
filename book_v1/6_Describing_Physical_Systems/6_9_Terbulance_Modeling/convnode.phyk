@@ -1,0 +1,317 @@
+# ==========================================================================
+#  Convolutional neural ODE for turbulence (Shankar et al. 2020, 2022)
+#
+#  Model  u₀ ─ℰ→ z₀ ─[z₀, 0]→ RK4(dz/dt = g_θ(z)) → zₙ ─𝒟→ 𝒫 → ûₙ
+#
+#  Trains for 30 epochs from random weights, then evaluates on 4 test windows
+#  the model has not seen. Needs hit32.pt from hit_data.phyk.
+#  Run (from this folder):  physika convnode.phyk   → net.pt
+#
+#  Windows of snapshots: training starts at 0 … 479, test at 575 … 620.
+# ==========================================================================
+
+nx: ℕ = 32                  # grid points per direction
+nm: ℕ = 16                  # latent grid points per direction (stride 2)
+K: ℕ = 3                   # kernel size of the neural ODE (odd)
+Kr: ℕ = 1                  # its radius, (K − 1) / 2
+nl: ℕ = 4                  # latent channels: compression 3 N³ / (nl M³) = 6
+nz: ℕ = 6                  # nl + 2 augmented channels
+nc: ℕ = 16                 # hidden channels
+Nt: ℕ = 10                 # snapshots per integral time τ
+B: ℕ = 4                   # windows per batch
+gap: ℕ = 120               # snapshots between the windows of a batch
+nb: ℕ = 120                # batches per epoch (nb ≤ gap): B · nb training windows
+
+
+# --------------------------------------------------------------------------
+#  1. Divergence-free layer:  Û = U − (k · U / k · k) k
+#
+#  Fields are ℝ[c, b, n, n, n]: channels, batch, grid. fftn also transforms
+#  the batch axis; ifftn undoes it, because the factors do not depend on it.
+# --------------------------------------------------------------------------
+
+def freq(a: ℝ): ℝ:
+    k: ℝ = a
+    if a > nx / 2:
+        k = a - nx
+    return k
+
+# elementwise: 1 where x < r, else 0
+def below(x: ℝ[n, n, n], r: ℝ): ℝ[n, n, n]:
+    if x < r + 0.0 * x:
+        return 1.0 + 0.0 * x
+    else:
+        return 0.0 * x
+
+# elementwise: 1 / x, with 1 / 0 ↦ 0
+def recip(x: ℝ[n, n, n]): ℝ[n, n, n]:
+    if x > 0.0 * x:
+        return 1.0 / x
+    else:
+        return 0.0 * x
+
+k1: ℝ[nx] = for a: ℕ(nx) → freq(a)
+one1: ℝ[nx] = 0.0 * k1 + 1.0
+one2: ℝ[nx, nx] = for a: ℕ(nx) → one1
+kx: ℝ[nx, nx, nx] = for a: ℕ(nx) → k1[a] * one2
+ky: ℝ[nx, nx, nx] = for a: ℕ(nx) → for b: ℕ(nx) → k1[b] * one1
+kz: ℝ[nx, nx, nx] = for a: ℕ(nx) → for b: ℕ(nx) → k1
+k2: ℝ[nx, nx, nx] = kx**2 + ky**2 + kz**2
+k2inv: ℝ[nx, nx, nx] = recip(k2)
+resolved: ℝ[nx, nx, nx] = below(sqrt(k2), nx / 3)      # the modes the data have
+
+def Finv(U: ℂ[b, n, n, n]): ℝ[b, n, n, n]:
+    return real(ifftn(U))
+
+def project(u: ℝ[3, b, n, n, n]): ℝ[3, b, n, n, n]:
+    Ux: ℂ[b, n, n, n] = resolved * fftn(u[0])
+    Uy: ℂ[b, n, n, n] = resolved * fftn(u[1])
+    Uz: ℂ[b, n, n, n] = resolved * fftn(u[2])
+    kU: ℂ[b, n, n, n] = (kx * Ux + ky * Uy + kz * Uz) * k2inv
+    return [Finv(Ux - kx * kU), Finv(Uy - ky * kU), Finv(Uz - kz * kU)]
+
+def div_rms(u: ℝ[3, b, n, n, n]): ℝ:
+    D: ℂ[b, n, n, n] = kx * fftn(u[0]) + ky * fftn(u[1]) + kz * fftn(u[2])
+    return sqrt(mean(Finv(1j * D)**2))
+
+
+# --------------------------------------------------------------------------
+#  2. Periodic convolutions
+#
+#  mix    every grid point gets k³ o numbers, W h + w (channels mixed first)
+#  fold   the k copies along one axis are shifted by lo − p and summed. Over
+#         the three axes this is the sum over the k³ kernel entries. roll is
+#         the circular padding.
+#  Mixing before shifting keeps only the c input channels for backprop, instead
+#  of c k³. The encoder's first layer has few inputs (3), so it uses the
+#  mirror image, unfold then mix.
+# --------------------------------------------------------------------------
+
+def as_matrix(h: ℝ[c, b, n, n, n]): ℝ[c, q]:
+    s: list = [len(h), 0 - 1]
+    return reshape(h, s)
+
+def as_grid(x: ℝ[c, q], b: ℕ, n: ℕ): ℝ[c, b, n, n, n]:
+    s: list = [len(x), b, n, n, n]
+    return reshape(x, s)
+
+# apply the 1D matrix S to the x axis (it is merged with y, z to a matrix)
+def along_x(h: ℝ[c, b, n, m, m], S: ℝ[1, 1, p, n], p: ℕ, m: ℕ): ℝ[c, b, p, m, m]:
+    s: list = [len(h), len(h[0]), len(h[0, 0]), 0 - 1]
+    t: list = [len(h), len(h[0]), p, m, m]
+    return reshape(S @ reshape(h, s), t)
+
+def fold(h: ℝ[q, b, n, n, n], k: ℕ, o: ℕ, lo: ℕ, axis: ℕ): ℝ[o, b, n, n, n]:
+    out: ℝ[o, b, n, n, n] = roll(h[0 : o], lo, axis)
+    for p: ℕ(1, k):
+        out = out + roll(h[p * o : p * o + o], lo - p, axis)
+    return out
+
+def unfold(h: ℝ[c, b, n, n, n], k: ℕ, lo: ℕ, axis: ℕ): ℝ[q, b, n, n, n]:
+    out: ℝ[q, b, n, n, n] = roll(h, lo, axis)
+    for p: ℕ(1, k):
+        out = concat(out, roll(h, lo - p, axis))
+    return out
+
+# stride-1 convolution, odd k:  out(x) = Σ_d W_d h(x + d) + w
+def conv(W: ℝ[q, c], w: ℝ[o, 1], h: ℝ[c, b, n, n, n], k: ℕ, o: ℕ, r: ℕ): ℝ[o, b, n, n, n]:
+    b: ℕ = len(h[0])
+    n: ℕ = len(h[0, 0])
+    m3: ℝ[q, b, n, n, n] = as_grid(W @ as_matrix(h), b, n)
+    m2: ℝ[q, b, n, n, n] = fold(m3, k, k * k * o, r, 2)
+    m1: ℝ[q, b, n, n, n] = fold(m2, k, k * o, r, 3)
+    m0: ℝ[o, b, n, n, n] = fold(m1, k, o, r, 4)
+    return as_grid(as_matrix(m0) + w, b, n)
+
+def delta(a: ℝ, b: ℝ): ℝ:
+    if a == b:
+        return 1.0 + 0.0 * a
+    else:
+        return 0.0 * a
+
+# stride 2 (keep every second point) and its transpose (insert zeros)
+Dn: ℝ[nm, nx] = for i: ℕ(nm) → for j: ℕ(nx) → delta(j, 2 * i)
+DnT: ℝ[nx, nm] = for j: ℕ(nx) → for i: ℕ(nm) → delta(j, 2 * i)
+Dx: ℝ[1, 1, nm, nx] = for a: ℕ(1) → for b: ℕ(1) → Dn
+Dy: ℝ[1, 1, 1, nm, nx] = for a: ℕ(1) → Dx
+DzT: ℝ[1, 1, 1, nx, nm] = for a: ℕ(1) → for b: ℕ(1) → for c: ℕ(1) → DnT
+DxT: ℝ[1, 1, nx, nm] = for a: ℕ(1) → for b: ℕ(1) → DnT
+
+# 4³ convolution with stride 2, nx → nm points, offsets −1 … 2
+def conv_down(W: ℝ[o, q], w: ℝ[o, 1], h: ℝ[c, b, n, n, n]): ℝ[o, b, m, m, m]:
+    x1: ℝ[q, b, n, n, m] = unfold(h, 4, 1, 4) @ DzT
+    x2: ℝ[q, b, n, m, m] = Dy @ unfold(x1, 4, 1, 3)
+    x3: ℝ[q, b, m, m, m] = along_x(unfold(x2, 4, 1, 2), Dx, nm, nm)
+    return as_grid(W @ as_matrix(x3) + w, len(h[0]), nm)
+
+# 4³ transposed convolution with stride 2, nm → nx points
+def conv_up(W: ℝ[q, c], w: ℝ[o, 1], h: ℝ[c, b, m, m, m], o: ℕ): ℝ[o, b, n, n, n]:
+    b: ℕ = len(h[0])
+    m3: ℝ[q, b, m, m, m] = as_grid(W @ as_matrix(h), b, nm)
+    m2: ℝ[q, b, n, m, m] = fold(along_x(m3, DxT, nx, nm), 4, 16 * o, 2, 2)
+    m1: ℝ[q, b, n, n, m] = fold(DzT @ m2, 4, 4 * o, 2, 3)
+    m0: ℝ[o, b, n, n, n] = fold(m1 @ Dy, 4, o, 2, 4)
+    return as_grid(as_matrix(m0) + w, b, nx)
+
+
+# --------------------------------------------------------------------------
+#  3. Model
+#
+#   encode   3 → 16 (4³, stride 2) → 4 (3³)
+#   g        6 → 16 → 16 → 6, all K³
+#   decode   4 → 16 (3³) → 3 (4³ transposed, stride 2), then 𝒫
+#   λ        u₀ → û₀, …, û_steps
+#   frozen   the decoded initial latent state: the model without its dynamics
+#   train    Adam. A batch is B windows, `gap` snapshots apart, and i shifts all
+#            of them, so one epoch (i = 0 … nb − 1) uses each of the B · nb
+#            training windows once
+# --------------------------------------------------------------------------
+
+class ConvNODE(E1: ℝ[nc, qa], be1: ℝ[nc, 1], E2: ℝ[qb, nc], be2: ℝ[nl, 1],
+               G1: ℝ[qc, nz], bg1: ℝ[nc, 1], G2: ℝ[qd, nc], bg2: ℝ[nc, 1],
+               G3: ℝ[qe, nc], bg3: ℝ[nz, 1],
+               D1: ℝ[qf, nl], bd1: ℝ[nc, 1], D2: ℝ[qg, nc], bd2: ℝ[3, 1]):
+    def encode(u: ℝ[3, b, n, n, n]) → ℝ[nl, b, m, m, m]:
+        return conv(this.E2, this.be2, gelu(conv_down(this.E1, this.be1, u)), 3, nl, 1)
+    def g(z: ℝ[nz, b, m, m, m]) → ℝ[nz, b, m, m, m]:
+        h1: ℝ[nc, b, m, m, m] = gelu(conv(this.G1, this.bg1, z, K, nc, Kr))
+        h2: ℝ[nc, b, m, m, m] = gelu(conv(this.G2, this.bg2, h1, K, nc, Kr))
+        return conv(this.G3, this.bg3, h2, K, nz, Kr)
+    def decode(z: ℝ[nl, b, m, m, m]) → ℝ[3, b, n, n, n]:
+        return project(conv_up(this.D2, this.bd2, gelu(conv(this.D1, this.bd1, z, 3, nc, 1)), 3))
+    def frozen(u0: ℝ[3, b, n, n, n]) → ℝ[3, b, n, n, n]:
+        return this.decode(this.encode(u0))
+    def λ(u0: ℝ[3, b, n, n, n], steps: ℕ) → ℝ[w, 3, b, n, n, n]:
+        h: ℝ = 1.0 / Nt
+        b: ℕ = len(u0[0])
+        z: ℝ[nz, b, m, m, m] = concat(this.encode(u0), zeros(nz - nl, b, nm, nm, nm))
+        pred: ℝ[w, 3, b, n, n, n] = zeros(steps + 1, 3, b, nx, nx, nx)
+        pred[0] = this.decode(z[0 : nl])
+        for i: ℕ(steps):
+            r1: ℝ[nz, b, m, m, m] = this.g(z)
+            r2: ℝ[nz, b, m, m, m] = this.g(z + 0.5 * h * r1)
+            r3: ℝ[nz, b, m, m, m] = this.g(z + 0.5 * h * r2)
+            r4: ℝ[nz, b, m, m, m] = this.g(z + h * r3)
+            z = z + h / 6 * (r1 + 2 * r2 + 2 * r3 + r4)
+            pred[i + 1] = this.decode(z[0 : nl])
+        return pred
+    def loss(pred: ℝ[w, 3, b, n, n, n], y: ℝ[w, 3, b, n, n, n]) → ℝ:
+        return sum((pred - y)**2) / sum(y**2)
+    def update_params(lr: ℝ, learnable_grads: ℝ[m]):
+        this.E1 = this.E1 - lr * learnable_grads[0]
+        this.be1 = this.be1 - lr * learnable_grads[1]
+        this.E2 = this.E2 - lr * learnable_grads[2]
+        this.be2 = this.be2 - lr * learnable_grads[3]
+        this.G1 = this.G1 - lr * learnable_grads[4]
+        this.bg1 = this.bg1 - lr * learnable_grads[5]
+        this.G2 = this.G2 - lr * learnable_grads[6]
+        this.bg2 = this.bg2 - lr * learnable_grads[7]
+        this.G3 = this.G3 - lr * learnable_grads[8]
+        this.bg3 = this.bg3 - lr * learnable_grads[9]
+        this.D1 = this.D1 - lr * learnable_grads[10]
+        this.bd1 = this.bd1 - lr * learnable_grads[11]
+        this.D2 = this.D2 - lr * learnable_grads[12]
+        this.bd2 = this.bd2 - lr * learnable_grads[13]
+    def train(data: ℝ[t, 3, n, n, n], steps: ℕ, epochs: ℕ, lr0: ℝ, lr1: ℝ, mo: list, vo: list, t0: ℕ) → ℝ:
+        L: ℝ = 0.0
+        t: ℝ = t0
+        for ep: ℕ(epochs):
+            Lsum: ℝ = 0.0
+            lr: ℝ = lr0 * (lr1 / lr0)**(ep / epochs)
+            for i: ℕ(nb):
+                y: ℝ[w, 3, b, n, n, n] = window(data, i, gap, steps)
+                L = this.loss(this(y[0], steps), y)
+                Lsum = Lsum + detach(L)
+                t = t + 1
+                this.update_params(lr, adam(grad(L, this.learnable_params), mo, vo, t))
+            print(Lsum / nb)
+        return Lsum / nb
+
+# B windows of steps + 1 snapshots, starting at snapshots s0, s0 + gap, …
+def window(data: ℝ[t, 3, n, n, n], s0: ℕ, gap: ℕ, steps: ℕ): ℝ[w, 3, b, n, n, n]:
+    return for s: ℕ(steps + 1) → for e: ℕ(3) → for j: ℕ(B) → data[s0 + j * gap + s, e]
+
+# Adam: turns the gradients g into update directions, using running averages
+# m, v of g and g² (both updated in place); t is the step number
+def adam(g: list, m: list, v: list, t: ℝ): list:
+    for i: ℕ(len(g)):
+        m[i] = 0.9 * m[i] + 0.1 * g[i]
+        v[i] = 0.999 * v[i] + 0.001 * g[i]**2
+        g[i] = m[i] / (1 - 0.9**t) / (sqrt(v[i] / (1 - 0.999**t)) + 1e-8)
+    return g
+
+def moments(): list:
+    o: ℝ = 0.0
+    s: list = [o, o, o, o, o, o, o, o, o, o, o, o, o, o]
+    return s
+
+
+# --------------------------------------------------------------------------
+#  4. Training: the prediction horizon grows, the learning rate decays
+#
+#  train(data, steps, epochs, lr0, lr1, m, v, t0): epochs at a horizon of
+#  `steps` snapshots, lr from lr0 to lr1; t0 counts the Adam updates so far
+# --------------------------------------------------------------------------
+
+data = torch.load("hit32.pt", DEVICE)
+
+# fan-in scaling; the last layer of g starts small, so dz/dt ≈ 0 at first
+K3: ℕ = K * K * K
+E1: ℝ[16, 192] ~ 𝒩(0.0, 0.09, 16, 192)
+E2: ℝ[108, 16] ~ 𝒩(0.0, 0.06, 108, 16)
+G1: ℝ[K3 * 16, 6] ~ 𝒩(0.0, 1.2 / sqrt(K3 * 6), K3 * 16, 6)
+G2: ℝ[K3 * 16, 16] ~ 𝒩(0.0, 1.2 / sqrt(K3 * 16), K3 * 16, 16)
+G3: ℝ[K3 * 6, 16] ~ 𝒩(0.0, 0.1 / sqrt(K3 * 16), K3 * 6, 16)
+D1: ℝ[432, 4] ~ 𝒩(0.0, 0.11, 432, 4)
+D2: ℝ[192, 16] ~ 𝒩(0.0, 0.08, 192, 16)
+net: ConvNODE = ConvNODE(E1, zeros(16, 1), E2, zeros(4, 1), G1, zeros(16, 1), G2, zeros(16, 1), G3, zeros(6, 1), D1, zeros(16, 1), D2, zeros(3, 1))
+
+mo: list = moments()
+vo: list = moments()
+net.train(data, 3, 11, 0.003, 0.001, mo, vo, 0)
+net.train(data, 5, 6, 0.001, 0.0007, mo, vo, 11 * nb)
+net.train(data, 8, 1, 0.0007, 0.0006, mo, vo, 17 * nb)
+net.train(data, 10, 2, 0.0006, 0.0005, mo, vo, 18 * nb)
+net.train(data, 10, 10, 0.0005, 0.0004, mo, vo, 20 * nb)
+saved = torch.save(net.learnable_params, "net.pt")
+
+
+# --------------------------------------------------------------------------
+#  5. Test: normalized MSE over the whole window and at the last snapshot
+#
+#    model          ûₙ
+#    time average   the mean of the true snapshots of the window
+#    frozen         𝒟(ℰ(u₀)) for every n: the model without its dynamics
+#    persistence    u₀ for every n
+# --------------------------------------------------------------------------
+
+def nmse(a: ℝ[3, b, n, n, n], y: ℝ[3, b, n, n, n]): ℝ:
+    return sum((a - y)**2) / sum(y**2)
+
+# the same field at every snapshot of a window
+def constant(c: ℝ[3, b, n, n, n], steps: ℕ): ℝ[w, 3, b, n, n, n]:
+    return for s: ℕ(steps + 1) → c
+
+def time_average(y: ℝ[w, 3, b, n, n, n]): ℝ[3, b, n, n, n]:
+    a: ℝ[3, b, n, n, n] = y[0]
+    for s: ℕ(1, len(y)):
+        a = a + y[s]
+    return a / len(y)
+
+test: ℝ[w, 3, B, nx, nx, nx] = window(data, 575, 15, Nt)
+pred = detach(net(test[0], Nt))
+avg = time_average(test)
+froz = detach(net.frozen(test[0]))
+net.loss(pred, test)                                     # model
+nmse(pred[Nt], test[Nt])
+net.loss(constant(avg, Nt), test)                        # time average
+nmse(avg, test[Nt])
+net.loss(constant(froz, Nt), test)                       # frozen
+nmse(froz, test[Nt])
+net.loss(constant(test[0], Nt), test)                    # persistence
+nmse(test[0], test[Nt])
+sum(pred[0]**2) / sum(test[0]**2)                        # energy ratio, first snapshot
+sum(pred[Nt]**2) / sum(test[Nt]**2)                      # energy ratio, last snapshot
+sqrt(nmse(pred[0], pred[Nt]))                            # change over the window: model
+sqrt(nmse(test[0], test[Nt]))                            # change over the window: DNS
+div_rms(pred[Nt])                                        # ∇ · û ≈ 0
