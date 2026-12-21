@@ -253,6 +253,14 @@ Superscript notation
 --------------------
 
 .. literalinclude:: ../examples/superscript_notation.phyk
+
+
+.. _subscript-examples:
+
+Subscript notation
+-------------------
+
+.. literalinclude:: ../examples/subscript_notation.phyk
    :language: text
 
 
