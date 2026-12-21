@@ -1,0 +1,305 @@
+# ==========================================================================
+#  3D Gaussian Splatting for Real-Time Radiance Field Rendering
+#  (Kerbl, Kopanas, Leimkühler, Drettakis; SIGGRAPH 2023)
+#
+#  Scene    N anisotropic 3-D Gaussians: centre μ, covariance Σ = R S Sᵀ Rᵀ (rotation R from
+#           a unit quaternion q, scales S = diag(eˢ)), opacity σ(o), colour c      (§4)
+#  Project  EWA splatting: Σ' = J W Σ Wᵀ Jᵀ + 0.3 I, J the Jacobian of the perspective
+#           projection at the centre, W the world-to-camera rotation              (Eq. 5)
+#  Blend    Ĉ(x) = Σᵢ cᵢ αᵢ Πⱼ₍ⱼ₎₍ᵦₑ꜀ₒᵣₑ ᵢ₎ (1 − αⱼ),  αᵢ = σ(oᵢ) exp(−½ Δᵀ Σ'ᵢ⁻¹ Δ)   (Eq. 2, 3; §6)
+#  Loss     L1 between the rendered and the true image, one training view per step
+#
+#  Data     data/gs_views.pt (Tiny Lego: cameras, images, pixel features), data/gs_init_1024.pt
+#           (1024 starting Gaussians)
+#  Run      from this folder (paths are relative to it):
+#           physika gs.phyk, then `python plot_gs.py`
+#  Out      results/gs_tiny_lego.pt = [loss per step, test renders before / after training
+#           (ℝ[6, K, 1, CHUNK, 3], pixel chunks in order), test PSNR before / after];
+#           results/gs_params.pt = the 5 trained tensors
+#
+#  The rasterizer is dense: Physika has no sort, cumulative sum or gather, so instead of the
+#  paper's 16×16 tiles and GPU radix sort, every pixel meets every Gaussian:
+#    α        exp(Φ Ψ): the exponent −½ Δᵀ Σ'⁻¹ Δ + log σ(o) is a quadratic in the pixel position
+#             (x, y), so it is the product of pixel features Φ = [x², x, 1, xy, y, y²] (ℝ[1,P,6])
+#             and six coefficients per Gaussian Ψ (ℝ[1,6,N])
+#    order    Tᵢ = exp(Σⱼ log(1 − αⱼ) 𝟙[zⱼ < zᵢ]): front-to-back order without sorting, as one
+#             product with the comparison matrix 𝟙[zⱼ < zᵢ] (ℝ[1,N,N]); z is detached, and
+#             equal depths (two Gaussians fp32 cannot tell apart) go in index order, as a sort's would
+#  So the cost grows as P × N² per view. To bound memory, each view is rendered in K chunks of
+#  1000 pixels: the order is built once per view, each chunk's L1 loss is
+#  differentiated on its own and the K gradients are summed before the Adam step (the same
+#  gradient as the whole-image loss). Measured on a 4 GB RTX 3050: 4096 Gaussians 0.37 s/step,
+#  peak 0.7 GB; 10000 Gaussians 2.2 s/step, peak 3.4 GB (mostly the N × N order).
+#  In fp32 the expanded quadratic loses digits for small Gaussians: renders agree with the
+#  textbook (sort + cumulative product) rasterizer to within one 8-bit grey level (≤ 3e-3) and 0.0001 dB.
+#
+#  Differs from the paper: few Gaussians and a fixed N (no densification, pruning or opacity
+#  reset), started from the visual hull rather than SfM / random points; colour is the
+#  degree-0 spherical harmonic only; loss is L1 without D-SSIM; one Adam ε of 10⁻⁷; no
+#  frustum culling (every Gaussian stays in front of every camera here).
+#
+#  Layout   per-Gaussian quantities are rows ℝ[1,1,N] (or [1,3,N] for 3-vectors), so that
+#           selectors S @ X pick rows and E @ r place them; pixels are ℝ[1,P,·], P = 100 × 100
+# ==========================================================================
+
+from helpers import delta, relu, step, hit, ones, index, unit, uniform, adam
+
+# random numbers and constants live on the same device as the model (GPU if there is one)
+device = torch.set_default_device(DEVICE)
+physika.seed(0)
+
+steps: ℕ = 1000            # Adam steps, one random training view each (paper: 30k)
+lr0: ℝ = 0.0007            # position learning rate 1.6e-4 × scene extent 4.4 (paper §7.1),
+lr1: ℝ = 0.000007          # decayed exponentially to 1/100 of it over `horizon` steps
+horizon: ℝ = 30000.0       # the paper's run length, so 1000 steps barely decay it
+focal: ℝ = 138.88887889922103   # Tiny Lego intrinsics, 100 × 100 px
+
+
+# --------------------------------------------------------------------------
+#  1. Helpers
+# --------------------------------------------------------------------------
+
+# eₖᵀ, the k-th unit row
+def unitrow(m: ℕ, k: ℝ): ℝ[1, 1, m]:
+    return for p: ℕ(1) → for a: ℕ(1) → for c: ℕ(m) → delta(c, k)
+
+# PSNR = −10 log₁₀ MSE of one image (its pixel chunks ℝ[K, 1, CHUNK, 3])
+def psnr(x: ℝ[w1, w2, w3, 3], y: ℝ[w1, w2, w3, 3]): ℝ:
+    e: ℝ[w1, w2, w3, 3] = x - y
+    return -10.0 * log(mean(e * e)) / log(10.0)
+
+# a + b for two lists of tensors, in place in a (sums the gradients of the pixel chunks)
+def addto(a: list, b: list): list:
+    for i: ℕ(len(a)):
+        a[i] = a[i] + b[i]
+    return a
+
+# every entry of a set to 0, in place (a list literal inside a loop compiles to a stacked
+# tensor, not a list, so train() makes its gradient list once and clears it each step)
+def clear(a: list): list:
+    for i: ℕ(len(a)):
+        a[i] = 0.0
+    return a
+
+
+# --------------------------------------------------------------------------
+#  2. Constants: pixel features and selectors
+# --------------------------------------------------------------------------
+
+#   Φk     pixel features [x², x, 1, xy, y, y²] of the P pixel centres, in K chunks
+#   E6, E3 unit columns: E @ r puts the row r into one row of a ℝ[1,6,N] or ℝ[1,3,N]
+#   S3, S4 unit rows:    S @ X picks one row of a ℝ[1,3,N] or ℝ[1,4,N]
+#   Lt     𝟙[j < i], the order of Gaussians at equal depth
+#   column the row r ∈ ℝ[1,1,N] as a column, (1 r ⊙ I) 1
+class Frame(Φk: ℝ[ch, 1, pc, 6], E6: ℝ[6, 1, 6, 1], E3: ℝ[3, 1, 3, 1], S3: ℝ[3, 1, 1, 3],
+            S4: ℝ[4, 1, 1, 4], one4: ℝ[1, 1, 4], coln: ℝ[1, n, 1], rown: ℝ[1, 1, n],
+            In: ℝ[1, n, n], Lt: ℝ[1, n, n], f: ℝ):
+    def column(r: ℝ[1, 1, n]) → ℝ[1, n, 1]:
+        return ((this.coln @ r) * this.In) @ this.coln
+
+
+# --------------------------------------------------------------------------
+#  3. The Gaussians and their renderer
+# --------------------------------------------------------------------------
+
+#   μ   centres ℝ[1,3,N];  ls  log scales ℝ[1,3,N];  q  rotation quaternions (r, x, y, z) ℝ[1,4,N]
+#   o   opacity logits ℝ[1,1,N];  fc  degree-0 SH colour coefficients ℝ[1,N,3]
+#   λ          (W, t, Φc, B) ↦ one pixel chunk of the image seen by the camera x_cam = W x + t,
+#              ℝ[1,CHUNK,3], given that chunk's pixel features Φc and the view's depth order B
+#   depth      the view's depth order B = order(W μ + t), built once per view
+#   footprint  Ψ: the coefficients of the exponent of α in the pixel features Φ
+#   order      𝟙[zⱼ < zᵢ] for the depths z along the viewing axis, plus 𝟙[zⱼ = zᵢ, j < i]
+#              (step(0) = 0, so without it two Gaussians at equal depth would not occlude
+#              each other and their colours would simply add)
+#   colors     c = max(0, ½ + C₀ f)  (degree-0 spherical harmonic)
+#   ju, jv     rows of J W M: the camera looks down −z (OpenGL, the dataset's convention), depth
+#              d = −z_cam, u = f x_cam / d, v = −f y_cam / d, both from the image centre, so
+#              ∂u/∂x_cam = (f/d, 0, f x_cam/d²),  ∂v/∂x_cam = (0, −f/d, −f y_cam/d²)
+#   footprint  Σ' = (J W M)(J W M)ᵀ + 0.3 I with M = R S, whose columns M₀, M₁, M₂ are the
+#              ellipsoid's axes; its inverse (the conic) gives the exponent
+#              −½ Δᵀ Σ'⁻¹ Δ + log σ(o), Δ = (x − u, y − v)
+#   rasterize  α = min(exp(Φ Ψ), 0.99), dropped below 1/255 (paper App. C);
+#              T = exp(log(1 − α) 𝟙[zⱼ < zᵢ]),  Ĉ = (T ⊙ α) c;  the background is black
+#   move       Adam with one learning rate per group (paper §7.1): position lr (decayed),
+#              scales 0.005, rotations 0.001, opacities 0.05, colours 0.0025
+#   train      one random training view per step: the gradient of the view's L1 loss summed
+#              over its K chunks (each chunk's loss divided by K, its graph released after
+#              its gradient); prints [step, loss] every `every` steps
+#   piece, view, render   detached chunk / whole view ℝ[K,1,CHUNK,3] / several views
+#   (Physika's parser rejects blank lines and comments between the methods of a class, and
+#   only a list argument named learnable_grads is passed through without tensor conversion)
+class Gaussians(μ: ℝ[1, 3, n], ls: ℝ[1, 3, n], q: ℝ[1, 4, n], o: ℝ[1, 1, n], fc: ℝ[1, n, 3],
+                k: Frame):
+    def λ(W: ℝ[1, 3, 3], tw: ℝ[1, 3, 1], Φc: ℝ[1, pc, 6], Bf: ℝ[1, n, n]) → ℝ[1, pc, 3]:
+        X: ℝ[1, 3, n] = W @ this.μ + tw @ this.k.rown
+        return this.rasterize(Φc, this.footprint(W, X), Bf, this.colors())
+    def depth(W: ℝ[1, 3, 3], tw: ℝ[1, 3, 1]) → ℝ[1, n, n]:
+        X: ℝ[1, 3, n] = W @ this.μ + tw @ this.k.rown
+        return this.order(X)
+    def ju(G: ℝ[1, 3, n], x: ℝ[1, 1, n], d: ℝ[1, 1, n]) → ℝ[1, 1, n]:
+        return this.k.f / d * (this.k.S3[0] @ G + x / d * (this.k.S3[2] @ G))
+    def jv(G: ℝ[1, 3, n], y: ℝ[1, 1, n], d: ℝ[1, 1, n]) → ℝ[1, 1, n]:
+        return 0.0 - this.k.f / d * (this.k.S3[1] @ G + y / d * (this.k.S3[2] @ G))
+    def footprint(W: ℝ[1, 3, 3], X: ℝ[1, 3, n]) → ℝ[1, 6, n]:
+        x: ℝ[1, 1, n] = this.k.S3[0] @ X
+        y: ℝ[1, 1, n] = this.k.S3[1] @ X
+        d: ℝ[1, 1, n] = 0.0 - this.k.S3[2] @ X
+        u: ℝ[1, 1, n] = this.k.f * x / d
+        v: ℝ[1, 1, n] = 0.0 - this.k.f * y / d
+        nq: ℝ[1, 1, n] = sqrt(this.k.one4 @ (this.q * this.q))
+        qr: ℝ[1, 1, n] = (this.k.S4[0] @ this.q) / nq
+        qx: ℝ[1, 1, n] = (this.k.S4[1] @ this.q) / nq
+        qy: ℝ[1, 1, n] = (this.k.S4[2] @ this.q) / nq
+        qz: ℝ[1, 1, n] = (this.k.S4[3] @ this.q) / nq
+        sx: ℝ[1, 1, n] = exp(this.k.S3[0] @ this.ls)
+        sy: ℝ[1, 1, n] = exp(this.k.S3[1] @ this.ls)
+        sz: ℝ[1, 1, n] = exp(this.k.S3[2] @ this.ls)
+        M0: ℝ[1, 3, n] = this.k.E3[0] @ ((1.0 - 2.0 * (qy * qy + qz * qz)) * sx) + this.k.E3[1] @ (2.0 * (qx * qy + qr * qz) * sx) + this.k.E3[2] @ (2.0 * (qx * qz - qr * qy) * sx)
+        M1: ℝ[1, 3, n] = this.k.E3[0] @ (2.0 * (qx * qy - qr * qz) * sy) + this.k.E3[1] @ ((1.0 - 2.0 * (qx * qx + qz * qz)) * sy) + this.k.E3[2] @ (2.0 * (qy * qz + qr * qx) * sy)
+        M2: ℝ[1, 3, n] = this.k.E3[0] @ (2.0 * (qx * qz + qr * qy) * sz) + this.k.E3[1] @ (2.0 * (qy * qz - qr * qx) * sz) + this.k.E3[2] @ ((1.0 - 2.0 * (qx * qx + qy * qy)) * sz)
+        G0: ℝ[1, 3, n] = W @ M0
+        G1: ℝ[1, 3, n] = W @ M1
+        G2: ℝ[1, 3, n] = W @ M2
+        a0: ℝ[1, 1, n] = this.ju(G0, x, d)
+        a1: ℝ[1, 1, n] = this.ju(G1, x, d)
+        a2: ℝ[1, 1, n] = this.ju(G2, x, d)
+        b0: ℝ[1, 1, n] = this.jv(G0, y, d)
+        b1: ℝ[1, 1, n] = this.jv(G1, y, d)
+        b2: ℝ[1, 1, n] = this.jv(G2, y, d)
+        sa: ℝ[1, 1, n] = a0 * a0 + a1 * a1 + a2 * a2 + 0.3
+        sb: ℝ[1, 1, n] = a0 * b0 + a1 * b1 + a2 * b2
+        sc: ℝ[1, 1, n] = b0 * b0 + b1 * b1 + b2 * b2 + 0.3
+        dt: ℝ[1, 1, n] = sa * sc - sb * sb
+        ca: ℝ[1, 1, n] = sc / dt
+        cb: ℝ[1, 1, n] = 0.0 - sb / dt
+        cc: ℝ[1, 1, n] = sa / dt
+        lo: ℝ[1, 1, n] = 0.0 - log(1.0 + exp(0.0 - this.o))
+        return this.k.E6[0] @ (-0.5 * ca) + this.k.E6[1] @ (ca * u + cb * v) + this.k.E6[2] @ (lo - 0.5 * (ca * u * u + 2.0 * cb * u * v + cc * v * v)) + this.k.E6[3] @ (0.0 - cb) + this.k.E6[4] @ (cb * u + cc * v) + this.k.E6[5] @ (-0.5 * cc)
+    def order(X: ℝ[1, 3, n]) → ℝ[1, n, n]:
+        z: ℝ[1, 1, n] = detach(0.0 - this.k.S3[2] @ X)
+        zc: ℝ[1, n, 1] = this.k.column(z)
+        D: ℝ[1, n, n] = this.k.coln @ z - zc @ this.k.rown
+        ahead: ℝ[1, n, n] = step(D)
+        return ahead + (1.0 - ahead - step(0.0 - D)) * this.k.Lt
+    def colors() → ℝ[1, n, 3]:
+        return relu(0.5 + 0.28209479177387814 * this.fc)
+    def rasterize(Φc: ℝ[1, pc, 6], Ψ: ℝ[1, 6, n], Bf: ℝ[1, n, n], col: ℝ[1, n, 3]) → ℝ[1, pc, 3]:
+        e: ℝ[1, pc, n] = exp(Φc @ Ψ)
+        a: ℝ[1, pc, n] = e - relu(e - 0.99)
+        α: ℝ[1, pc, n] = a * step(a - 0.00392156862745098)
+        T: ℝ[1, pc, n] = exp(log(1.0 - α) @ Bf)
+        return (T * α) @ col
+    def loss(W: ℝ[1, 3, 3], tw: ℝ[1, 3, 1], Φc: ℝ[1, pc, 6], Bf: ℝ[1, n, n], C: ℝ[1, pc, 3]) → ℝ:
+        e: ℝ[1, pc, 3] = this(W, tw, Φc, Bf) - C
+        return mean(abs(e))
+    def move(lr: ℝ, learnable_grads: ℝ[m]):
+        this.μ = this.μ - lr * learnable_grads[0]
+        this.ls = this.ls - 0.005 * learnable_grads[1]
+        this.q = this.q - 0.001 * learnable_grads[2]
+        this.o = this.o - 0.05 * learnable_grads[3]
+        this.fc = this.fc - 0.0025 * learnable_grads[4]
+    def train(Wv: ℝ[r, 1, 3, 3], tv: ℝ[r, 1, 3, 1], Cv: ℝ[r, ch, 1, pc, 3], steps: ℕ, lr0: ℝ, lr1: ℝ,
+              horizon: ℝ, every: ℝ) → ℝ[h]:
+        z: ℝ = 0.0
+        mo: list = [z, z, z, z, z]
+        vo: list = [z, z, z, z, z]
+        g: list = [z, z, z, z, z]
+        hist: ℝ[h] = zeros(steps)
+        rec: ℝ[2] = zeros(2)
+        nv: ℝ = len(Wv)
+        nk: ℝ = len(this.k.Φk)
+        t: ℝ = 0.0
+        L: ℝ = 0.0
+        Ls: ℝ = 0.0
+        lr: ℝ = lr0
+        tick: ℝ = 0.0
+        for it: ℕ(steps):
+            j = uniform(0.0, nv)
+            Bf: ℝ[1, n, n] = this.depth(Wv[j], tv[j])
+            g = clear(g)
+            Ls = 0.0
+            for b: ℕ(len(this.k.Φk)):
+                L = this.loss(Wv[j], tv[j], this.k.Φk[b], Bf, Cv[j, b]) / nk
+                g = addto(g, grad(L, this.learnable_params))
+                Ld: ℝ = detach(L)
+                Ls = Ls + Ld
+                L = 0.0
+            t = t + 1
+            lr = lr0 * exp(log(lr1 / lr0) * t / horizon)
+            g = adam(g, mo, vo, t)
+            this.move(lr, g)
+            hist[it] = Ls
+            tick = tick + 1
+            if tick == every:
+                rec[0] = t
+                rec[1] = Ls
+                print(rec)
+                tick = 0.0
+        return hist
+    def piece(W: ℝ[1, 3, 3], tw: ℝ[1, 3, 1], Φc: ℝ[1, pc, 6], Bf: ℝ[1, n, n]) → ℝ[1, pc, 3]:
+        y: ℝ[1, pc, 3] = detach(this(W, tw, Φc, Bf))
+        return y
+    def view(W: ℝ[1, 3, 3], tw: ℝ[1, 3, 1]) → ℝ[ch, 1, pc, 3]:
+        Bf: ℝ[1, n, n] = this.depth(W, tw)
+        return for b: ℕ(len(this.k.Φk)) → this.piece(W, tw, this.k.Φk[b], Bf)
+    def render(Wv: ℝ[m, 1, 3, 3], tv: ℝ[m, 1, 3, 1]) → ℝ[m, ch, 1, pc, 3]:
+        return for j: ℕ(len(Wv)) → this.view(Wv[j], tv[j])
+    def trained() → list:
+        return this.learnable_params
+
+
+# --------------------------------------------------------------------------
+#  4. Build, train, evaluate
+# --------------------------------------------------------------------------
+
+# cameras: [Wv, tv] train, [TW, Tt] test; pixel features and images in
+# 10 chunks of 1000 pixels: Φk, Ck train, TCk test
+raw = torch.load("data/gs_views.pt", DEVICE)
+Wv: ℝ[100, 1, 3, 3] = raw[0]
+tv: ℝ[100, 1, 3, 1] = raw[1]
+TW: ℝ[6, 1, 3, 3] = raw[3]
+Tt: ℝ[6, 1, 3, 1] = raw[4]
+Φk: ℝ[10, 1, 1000, 6] = raw[7]
+Ck: ℝ[100, 10, 1, 1000, 3] = raw[8]
+TCk: ℝ[6, 10, 1, 1000, 3] = raw[9]
+
+# 1024 starting Gaussians in the visual hull
+init = torch.load("data/gs_init_1024.pt", DEVICE)
+μ0: ℝ[1, 3, 1024] = init[0]
+ls0: ℝ[1, 3, 1024] = init[1]
+q0: ℝ[1, 4, 1024] = init[2]
+o0: ℝ[1, 1, 1024] = init[3]
+f0: ℝ[1, 1024, 3] = init[4]
+
+E6: ℝ[6, 1, 6, 1] = for c: ℕ(6) → unit(6, c)
+E3: ℝ[3, 1, 3, 1] = for c: ℕ(3) → unit(3, c)
+S3: ℝ[3, 1, 1, 3] = for c: ℕ(3) → unitrow(3, c)
+S4: ℝ[4, 1, 1, 4] = for c: ℕ(4) → unitrow(4, c)
+one4: ℝ[1, 1, 4] = ones(1, 4)
+coln: ℝ[1, 1024, 1] = ones(1024, 1)
+rown: ℝ[1, 1, 1024] = ones(1, 1024)
+icol: ℝ[1, 1024, 1] = index(1024, 1)
+irow: ℝ[1, 1, 1024] = index(1, 1024)
+gap: ℝ[1, 1024, 1024] = icol @ rown - coln @ irow
+In: ℝ[1, 1024, 1024] = hit(gap)
+Lt: ℝ[1, 1024, 1024] = step(0.0 - gap)
+k: Frame = Frame(Φk, E6, E3, S3, S4, one4, coln, rown, In, Lt, focal)
+gs: Gaussians = Gaussians(μ0, ls0, q0, o0, f0, k)
+
+views0: ℝ[6, 10, 1, 1000, 3] = gs.render(TW, Tt)
+hist = gs.train(Wv, tv, Ck, steps, lr0, lr1, horizon, 100.0)
+views: ℝ[6, 10, 1, 1000, 3] = gs.render(TW, Tt)
+
+scores0: ℝ[6] = for v: ℕ(6) → psnr(views0[v], TCk[v])
+scores: ℝ[6] = for v: ℕ(6) → psnr(views[v], TCk[v])
+print("test PSNR of the 6 held-out views before training, and their mean")
+print(scores0)
+print(sum(scores0) / 6)
+print("test PSNR of the 6 held-out views after training, and their mean")
+print(scores)
+print(sum(scores) / 6)
+
+out: list = [hist, views0, views, scores0, scores]
+saved = torch.save(out, "results/gs_tiny_lego.pt")
+params: list = gs.trained()
+saved_params = torch.save(params, "results/gs_params.pt")

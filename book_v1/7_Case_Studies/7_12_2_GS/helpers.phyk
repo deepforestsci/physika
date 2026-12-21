@@ -1,0 +1,87 @@
+# ==========================================================================
+#  Small helpers shared by gs.phyk and gs_orbit.phyk
+#
+#  Physika has no built-in relu, step functions, constant-matrix builders, random scalar or
+#  Adam, so they are written here. An import copies only the named
+#  definitions; nothing here runs.
+#
+#  (Shape names a1…, e1…, m1… differ between helpers on purpose: Physika shares shape names
+#  across all helpers called in one scope, so two helpers using the same letter would clash.)
+# ==========================================================================
+
+π: ℝ = 3.141592653589793
+
+
+# --------------------------------------------------------------------------
+#  Elementwise maps
+# --------------------------------------------------------------------------
+
+# ReLU(z) = (z + |z|) / 2
+def relu(z: ℝ[a1, a2, a3]): ℝ[a1, a2, a3]:
+    return (z + abs(z)) / 2
+
+# 𝟙[z > 0], exactly 0 or 1 (ties give 0)
+def step(z: ℝ[e1, e2, e3]): ℝ[e1, e2, e3]:
+    return (z + abs(z)) / (2.0 * abs(z) + 1e-30)
+
+# 𝟙[z = 0] for integer-valued z
+def hit(z: ℝ[m1, m2, m3]): ℝ[m1, m2, m3]:
+    return step(0.5 - abs(z))
+
+
+# --------------------------------------------------------------------------
+#  Constant matrices (leading 1 = broadcast over the batch)
+# --------------------------------------------------------------------------
+
+# Kronecker δ(a, c)
+def delta(a: ℝ, c: ℝ): ℝ:
+    if a == c:
+        return 1.0 + 0.0 * a
+    else:
+        return 0.0 * a
+
+# all ones
+def ones(m: ℕ, n: ℕ): ℝ[1, m, n]:
+    return for p: ℕ(1) → for a: ℕ(m) → for c: ℕ(n) → 1.0 + 0.0 * a
+
+# 0, 1, 2, … along the axis that is longer than 1
+def index(m: ℕ, n: ℕ): ℝ[1, m, n]:
+    return for p: ℕ(1) → for a: ℕ(m) → for c: ℕ(n) → a + c + 0.0
+
+# eₖ, the k-th unit column
+def unit(m: ℕ, k: ℝ): ℝ[1, m, 1]:
+    return for p: ℕ(1) → for a: ℕ(m) → for c: ℕ(1) → delta(a, k)
+
+
+# --------------------------------------------------------------------------
+#  Randomness and optimisation
+# --------------------------------------------------------------------------
+
+# one uniform random number in [lo, hi)
+def uniform(lo: ℝ, hi: ℝ): ℝ:
+    u: ℝ ~ 𝒰(lo, hi)
+    return u
+
+# Adam: turns the gradients g into update directions, using running averages
+# m, v of g and g² (both updated in place); t is the step number
+def adam(g: list, m: list, v: list, t: ℝ): list:
+    for i: ℕ(len(g)):
+        m[i] = 0.9 * m[i] + 0.1 * g[i]
+        v[i] = 0.999 * v[i] + 0.001 * g[i]**2
+        g[i] = m[i] / (1 - 0.9**t) / (sqrt(v[i] / (1 - 0.999**t)) + 1e-7)
+    return g
+
+
+# --------------------------------------------------------------------------
+#  Cameras
+# --------------------------------------------------------------------------
+
+# entry (a, c) of Rᵀ for a camera at azimuth θ, elevation φ that looks at the origin with z up;
+# its rows are  right (−sin θ, cos θ, 0),  up (−sin φ cos θ, −sin φ sin θ, cos φ),
+# back (cos φ cos θ, cos φ sin θ, sin φ)
+def look(a: ℝ, c: ℝ, θ: ℝ, φ: ℝ): ℝ:
+    flat: ℝ = delta(c, 0) * cos(θ) + delta(c, 1) * sin(θ)
+    right: ℝ = delta(c, 1) * cos(θ) - delta(c, 0) * sin(θ)
+    up: ℝ = delta(c, 2) * cos(φ) - flat * sin(φ)
+    back: ℝ = delta(c, 2) * sin(φ) + flat * cos(φ)
+    return delta(a, 0) * right + delta(a, 1) * up + delta(a, 2) * back
