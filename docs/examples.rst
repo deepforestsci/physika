@@ -247,6 +247,15 @@ or ``6.674e-11`` are valid numeric literals.
    :language: text
 
 
+.. _subscript-examples:
+
+Subscript notation
+-------------------
+
+.. literalinclude:: ../examples/subscript_notation.phyk
+   :language: text
+
+
 Import statements
 -----------------
 
