@@ -70,7 +70,13 @@ class TestPrecedence:
            "gauss: ℝ[3] = exp(-x**2 / 2)\n"
            "q1: ℝ = a / (b * c**2)\n"
            "q2: ℝ = a / b * c**2\n"
-           "q3: ℝ[3] = x / a**2\n")
+           "q3: ℝ[3] = x / a**2\n"
+           "\n"
+           "\n"
+           "# Testing differentiability\n"
+           "def f(x: ℝ): ℝ:\n"
+           "    return -x**2\n"
+           "grad_results: ℝ = ∇(f, 2.0)\n")
 
     ns = run_phyk(src)
     assert ns["neg_sq"] == -4.0
@@ -81,3 +87,4 @@ class TestPrecedence:
     assert ns["q1"] == pytest.approx(0.026666667, rel=1e-6)
     assert ns["q2"] == pytest.approx(16.666667, rel=1e-6)
     assert ns["q3"].tolist() == pytest.approx([0.25, 0.5, 0.75], rel=1e-6)
+    assert ns["grad_results"] == -4.0
