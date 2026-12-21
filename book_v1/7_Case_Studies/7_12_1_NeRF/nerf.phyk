@@ -1,0 +1,424 @@
+# ==========================================================================
+#  NeRF: Representing Scenes as Neural Radiance Fields for View Synthesis
+#  (Mildenhall, Srinivasan, Tancik, Barron, Ramamoorthi, Ng; ECCV 2020)
+#
+#  Field   F_Θ : (x, d) ↦ (c, σ),  an MLP on γ(x), γ(d)            (§3, §5.1, Fig. 7)
+#  Render  Ĉ(r) = Σᵢ Tᵢ (1 − exp(−σᵢδᵢ)) cᵢ,  Tᵢ = exp(−Σ_{j<i} σⱼδⱼ)          (Eq. 3)
+#  Sample  coarse: stratified (Eq. 2);  fine: inverse CDF of the coarse wᵢ     (Eq. 5)
+#  Loss    ℒ = Σ_r ‖Ĉ_c(r) − C(r)‖² + ‖Ĉ_f(r) − C(r)‖²                         (Eq. 6)
+#
+#  Data    Tiny Lego rays, data/tiny_lego/rays.pt (100 training views, 6 test views)
+#  Run     physika nerf.phyk, then `python3 -I plot_results.py` for the figures
+#          RTX 3050 Laptop: 0.14 s per step at B = 256 (2.4 GB; B = 512 does not fit in
+#          3.6 GB), so ≈ 19 min. CPU (CUDA_VISIBLE_DEVICES=""): ≈ 2.2 s per step.
+#  Out     results/nerf_tiny_lego.pt = [loss per step, rendered test views]
+#          results/nerf_weights.pt   = the 20 trained tensors (coarse 0–9, fine 10–19),
+#          read by probe.phyk
+#
+#  Scene box  the field is queried only inside [−B, B]³ (σ = 0 outside) and encodes
+#          γ(x / B), so Eq. 4 sees coordinates in [−1, 1] (paper §5.1, App. A). Without
+#          this, sin(πx) has period 2 and points outside the box alias onto points
+#          inside it. B = 1.5: the Lego's visual hull reaches |y| = 1.12.
+#
+#  Differs from the paper: the batch and the number of steps (below); the fine-sampling
+#  PDF lives on the stratification bins (the official code uses sample midpoints);
+#  one Glorot bound per weight tensor. σ-noise is only for real scenes (App. A).
+#
+#  Layout  b rays: o, d, C ∈ ℝ[b,1,3];  S samples: t ∈ ℝ[b,S,1];
+#          points  x = t d + 1 o ∈ ℝ[b,S,3].
+#          Physika has no 3-D concat or transpose, so a concat [a, b] feeding
+#          a layer is split across its weights (a Wᵃ + b Wᵇ), and a column is
+#          turned into a row as 1ᵀ(x 1ᵀ ⊙ I).
+# ==========================================================================
+
+# random samples are drawn on the same device as the model (GPU if there is one)
+device = torch.set_default_device(DEVICE)
+physika.seed(0)
+
+near: ℝ = 2.0              # tₙ, t_f: ray bounds (checked against the scene box in data prep)
+far: ℝ = 6.0
+Bx: ℝ = 1.5                # scene box half-size B: x ∈ [−B, B]³
+Nc: ℕ = 64                 # coarse samples per ray (§5.3); the shapes in §8 assume 64 …
+Nf: ℕ = 128                # … fine samples per ray, so Nc + Nf = 192
+B: ℝ = 256                 # rays per batch (paper: 4096; limited by GPU memory)
+iters: ℕ = 8000            # Adam steps (paper: 100k–300k); 8000 × 256 ≈ 2 epochs of rays
+lr0: ℝ = 5e-4              # learning rate, decayed exponentially to lr1
+lr1: ℝ = 5e-5
+π: ℝ = 3.141592653589793
+
+
+# --------------------------------------------------------------------------
+#  1. Elementwise maps
+# --------------------------------------------------------------------------
+
+# ReLU(z) = (z + |z|) / 2
+def relu(z: ℝ[a1, a2, a3]): ℝ[a1, a2, a3]:
+    return (z + abs(z)) / 2
+
+# sigmoid(z) = 1 / (1 + e⁻ᶻ)
+def sigmoid(z: ℝ[g1, g2, g3]): ℝ[g1, g2, g3]:
+    return 1.0 / (1.0 + exp(-z))
+
+# clip(z, 0, 1) = ReLU(z) − ReLU(z − 1)
+def clip(z: ℝ[k1, k2, k3]): ℝ[k1, k2, k3]:
+    return relu(z) - relu(z - 1.0)
+
+# 𝟙[z > 0], exactly 0 or 1 (ties give 0)
+def step(z: ℝ[e1, e2, e3]): ℝ[e1, e2, e3]:
+    return (z + abs(z)) / (2.0 * abs(z) + 1e-30)
+
+# 𝟙[z = 0] for integer-valued z
+def hit(z: ℝ[m1, m2, m3]): ℝ[m1, m2, m3]:
+    return step(0.5 - abs(z))
+
+# column → row:  xᵀ = 1ᵀ (x 1ᵀ ⊙ I)
+def row(x: ℝ[r1, r2, 1], one: ℝ[1, 1, r2], I: ℝ[1, r2, r2]): ℝ[r1, 1, r2]:
+    return one @ ((x @ one) * I)
+
+
+# --------------------------------------------------------------------------
+#  2. Constant matrices (leading 1 = broadcast over the batch)
+# --------------------------------------------------------------------------
+
+def delta(a: ℝ, c: ℝ): ℝ:
+    if a == c:
+        return 1.0 + 0.0 * a
+    else:
+        return 0.0 * a
+
+def before(a: ℝ, c: ℝ): ℝ:
+    if c < a:
+        return 1.0 + 0.0 * a
+    else:
+        return 0.0 * a
+
+# all ones
+def ones(m: ℕ, n: ℕ): ℝ[1, m, n]:
+    return for p: ℕ(1) → for a: ℕ(m) → for c: ℕ(n) → 1.0 + 0.0 * a
+
+# 0, 1, 2, … along the axis that is longer than 1
+def index(m: ℕ, n: ℕ): ℝ[1, m, n]:
+    return for p: ℕ(1) → for a: ℕ(m) → for c: ℕ(n) → a + c + 0.0
+
+# eₖ, the k-th unit column
+def unit(m: ℕ, k: ℝ): ℝ[1, m, 1]:
+    return for p: ℕ(1) → for a: ℕ(m) → for c: ℕ(1) → delta(a, k)
+
+def eye(n: ℕ): ℝ[1, n, n]:
+    return for p: ℕ(1) → for a: ℕ(n) → for c: ℕ(n) → delta(a, c)
+
+# (U x)ₐ = Σ_{c<a} x_c        (exclusive prefix sum)
+def lower(n: ℕ): ℝ[1, n, n]:
+    return for p: ℕ(1) → for a: ℕ(n) → for c: ℕ(n) → before(a, c)
+
+# (D t)ₐ = t_{a+1} − tₐ        (forward difference; the last row gives −t)
+def differences(n: ℕ): ℝ[1, n, n]:
+    return for p: ℕ(1) → for a: ℕ(n) → for c: ℕ(n) → delta(c, a + 1) - delta(c, a)
+
+# v eₙ: the last δ is "infinite", so the ray ends on whatever it last met
+def last(n: ℕ, v: ℝ): ℝ[1, n, 1]:
+    return for p: ℕ(1) → for a: ℕ(n) → for c: ℕ(1) → delta(a, n - 1) * v
+
+# γ(p) = (sin 2⁰πp, cos 2⁰πp, …, sin 2^{L−1}πp, cos 2^{L−1}πp)       (Eq. 4)
+#      = [sin pΦ, cos pΦ]  with  Φ[c, 3k + c] = 2ᵏπ
+def frequency(c: ℝ, j: ℝ, L: ℝ): ℝ:
+    return sum(for k: ℕ(L) → delta(j, 3 * k + c) * exp(k * 0.6931471805599453)) * π
+
+def freqs(L: ℕ, m: ℕ): ℝ[1, 3, m]:
+    return for p: ℕ(1) → for c: ℕ(3) → for j: ℕ(m) → frequency(c, j, L)
+
+
+# --------------------------------------------------------------------------
+#  3. Radiance field F_Θ (Fig. 7)
+# --------------------------------------------------------------------------
+
+# σ depends on x only and c on (x, d), which keeps the scene multiview consistent (§3).
+#   density  γ(x) → 8 ReLU layers of 256, with γ(x) fed in again at layer 6
+#            (the skip connection), → one linear layer giving (σ, 256 features)
+#   color    [features, γ(d)] → one ReLU layer of 128 → sigmoid RGB
+#   Wγ  γ(x) weights: [sin, cos] into layer 1, [sin, cos] into layer 6
+#   Wh  256 → 256 weights of layers 2, 3, 4, 5, 6, 7, 8;  bh  biases of layers 1–8
+#   Wσ  layer 8 → (σ, features);  Wd, Wc  γ(d) and features → the 128 layer;  Wo → RGB
+class Field(Wγ: ℝ[4, 1, 30, 256], Wh: ℝ[7, 1, 256, 256], bh: ℝ[8, 1, 1, 256],
+            Wσ: ℝ[1, 256, 257], bσ: ℝ[1, 1, 257],
+            Wd: ℝ[2, 1, 12, 128], Wc: ℝ[1, 256, 128], bc: ℝ[1, 1, 128],
+            Wo: ℝ[1, 128, 3], bo: ℝ[1, 1, 3]):
+    def λ(gs: ℝ[b, s, 30], gc: ℝ[b, s, 30]) → ℝ[b, s, 257]:
+        h: ℝ[b, s, 256] = relu(gs @ this.Wγ[0] + gc @ this.Wγ[1] + this.bh[0])
+        for k: ℕ(4):
+            h = relu(h @ this.Wh[k] + this.bh[k + 1])
+        h = relu(h @ this.Wh[4] + gs @ this.Wγ[2] + gc @ this.Wγ[3] + this.bh[5])
+        h = relu(h @ this.Wh[5] + this.bh[6])
+        h = relu(h @ this.Wh[6] + this.bh[7])
+        return h @ this.Wσ + this.bσ
+    def color(f: ℝ[b, s, 256], ds: ℝ[b, 1, 12], dc: ℝ[b, 1, 12]) → ℝ[b, s, 3]:
+        h: ℝ[b, s, 128] = relu(f @ this.Wc + ds @ this.Wd[0] + dc @ this.Wd[1] + this.bc)
+        return sigmoid(h @ this.Wo + this.bo)
+    def update_params(lr: ℝ, learnable_grads: ℝ[m]):
+        this.Wγ = this.Wγ - lr * learnable_grads[0]
+        this.Wh = this.Wh - lr * learnable_grads[1]
+        this.bh = this.bh - lr * learnable_grads[2]
+        this.Wσ = this.Wσ - lr * learnable_grads[3]
+        this.bσ = this.bσ - lr * learnable_grads[4]
+        this.Wd = this.Wd - lr * learnable_grads[5]
+        this.Wc = this.Wc - lr * learnable_grads[6]
+        this.bc = this.bc - lr * learnable_grads[7]
+        this.Wo = this.Wo - lr * learnable_grads[8]
+        this.bo = this.bo - lr * learnable_grads[9]
+
+
+# --------------------------------------------------------------------------
+#  4. Volume rendering (§4)
+# --------------------------------------------------------------------------
+
+# Quadrature on S sorted samples per ray (Eq. 3)
+#   weights  δᵢ = tᵢ₊₁ − tᵢ (δ_S = 10¹⁰),  wᵢ = Tᵢ αᵢ,  αᵢ = 1 − exp(−σᵢδᵢ),  Tᵢ = exp(−Σ_{j<i} σⱼδⱼ)
+#   color    Ĉ = Σᵢ wᵢ cᵢ
+class Quadrature(D: ℝ[1, s, s], U: ℝ[1, s, s], tail: ℝ[1, s, 1],
+                 one: ℝ[1, 1, s], col: ℝ[1, s, 1], one3: ℝ[1, 1, 3]):
+    def weights(σ: ℝ[b, s, 1], t: ℝ[b, s, 1]) → ℝ[b, s, 1]:
+        τ: ℝ[b, s, 1] = σ * (this.D @ t + this.tail)
+        Στ: ℝ[b, s, 1] = this.U @ τ
+        return exp(-Στ) * (1.0 - exp(-τ))
+    def color(w: ℝ[b, s, 1], c: ℝ[b, s, 3]) → ℝ[b, 1, 3]:
+        return this.one @ ((w @ this.one3) * c)
+
+
+# --------------------------------------------------------------------------
+#  5. Sampling along rays (§4, §5.2)
+# --------------------------------------------------------------------------
+
+def uniform(lo: ℝ, hi: ℝ): ℝ:
+    u: ℝ ~ 𝒰(lo, hi)
+    return u
+
+def jitter(b: ℝ, s: ℝ): ℝ[b, s, 1]:
+    ξ: ℝ[b, s, 1] ~ 𝒰(0.0, 1.0, b, s, 1)
+    return ξ
+
+def jitter_row(b: ℝ, s: ℝ): ℝ[b, 1, s]:
+    ξ: ℝ[b, 1, s] ~ 𝒰(0.0, 1.0, b, 1, s)
+    return ξ
+
+# Nc coarse and Nf fine samples on [tₙ, t_f], bins of width Δ = (t_f − tₙ) / Nc
+#   coarse  tᵢ = tₙ + (i + ξᵢ) Δ,  ξᵢ ~ 𝒰(0, 1)                                     (Eq. 2)
+#   fine    sₖ = tₙ + Δ Σⱼ clip((uₖ − Cⱼ) / ŵⱼ),  the inverse CDF of the piecewise-constant
+#           PDF ŵ = w / Σw on the same bins, Cⱼ = Σ_{i<j} ŵᵢ, uₖ stratified on [0, 1)  (Eq. 5)
+#           w is detached: the samples move no gradient
+#   merge   the union of the sorted tᵢ (column) and sₖ (row) as one sorted column:
+#           rank(tᵢ) = i + #{k : sₖ < tᵢ},  rank(sₖ) = k + #{i : tᵢ ≤ sₖ},  then scatter by rank
+class Sampler(tn: ℝ, Δ: ℝ, nc: ℝ, nf: ℝ,
+              ic: ℝ[1, c, 1], kf: ℝ[1, 1, f], ρ: ℝ[1, q, 1], U: ℝ[1, c, c], I: ℝ[1, c, c],
+              onec: ℝ[1, 1, c], colc: ℝ[1, c, 1], onef: ℝ[1, 1, f], colf: ℝ[1, f, 1], colq: ℝ[1, q, 1]):
+    def coarse(b: ℝ) → ℝ[b, c, 1]:
+        ξ: ℝ[b, c, 1] = jitter(b, this.nc)
+        return this.tn + (this.ic + ξ) * this.Δ
+    def fine(w: ℝ[b, c, 1], b: ℝ) → ℝ[b, 1, f]:
+        wd: ℝ[b, c, 1] = detach(w)
+        we: ℝ[b, c, 1] = wd + 1e-5
+        wn: ℝ[b, c, 1] = we / (this.colc @ (this.onec @ we))
+        Cw: ℝ[b, c, 1] = this.U @ wn
+        u: ℝ[b, 1, f] = (this.kf + jitter_row(b, this.nf)) / this.nf
+        r: ℝ[b, c, f] = clip((this.colc @ u - Cw @ this.onef) / (wn @ this.onef))
+        return this.tn + (this.onec @ r) * this.Δ
+    def merge(t: ℝ[b, c, 1], s: ℝ[b, 1, f]) → ℝ[b, q, 1]:
+        P: ℝ[b, c, f] = step(t @ this.onef - this.colc @ s)
+        rc: ℝ[b, c, 1] = this.ic + P @ this.colf
+        rf: ℝ[b, 1, f] = this.kf + this.onec @ (1.0 - P)
+        Oc: ℝ[b, q, c] = hit(this.ρ @ this.onec - this.colq @ row(rc, this.onec, this.I))
+        Of: ℝ[b, q, f] = hit(this.ρ @ this.onef - this.colq @ rf)
+        return Oc @ t + (Of * (this.colq @ s)) @ this.colf
+
+
+# --------------------------------------------------------------------------
+#  6. NeRF: coarse + fine fields, training, rendering (§5.2, §5.3)
+# --------------------------------------------------------------------------
+
+# Encoding constants
+#   unit    d ↦ d / ‖d‖, the viewing direction fed to γ
+#   inside  𝟙[x ∈ [−B, B]³] = 1 − clip(#{c : |x_c| > B})
+#   pack  (Ĉ_c, Ĉ_f) ↦ [Ĉ_c; Ĉ_f] ∈ ℝ[b,2,3];  pick  [Ĉ_c; Ĉ_f] ↦ Ĉ_f
+class Encoding(Φx: ℝ[1, 3, 30], Φd: ℝ[1, 3, 12], col3: ℝ[1, 3, 1], one3: ℝ[1, 1, 3],
+               ec: ℝ[1, 2, 1], ef: ℝ[1, 2, 1], pf: ℝ[1, 1, 2], B: ℝ):
+    def unit(d: ℝ[b, 1, 3]) → ℝ[b, 1, 3]:
+        return d / (sqrt((d * d) @ this.col3) @ this.one3)
+    def inside(x: ℝ[b, s, 3]) → ℝ[b, s, 1]:
+        return 1.0 - clip(step(abs(x) - this.B) @ this.col3)
+    def pack(a: ℝ[b, 1, 3], c: ℝ[b, 1, 3]) → ℝ[b, 2, 3]:
+        return this.ec @ a + this.ef @ c
+    def pick(y: ℝ[b, 2, 3]) → ℝ[b, 1, 3]:
+        return this.pf @ y
+
+# One coarse and one fine field, optimized together (§5.2)
+#   λ       (o, d) ↦ [Ĉ_c; Ĉ_f]: the coarse field on Nc stratified samples; the fine field on
+#           those plus Nf samples drawn from the coarse weights; σ is zeroed outside the box
+#   loss    Eq. 6, as the mean squared error of both renderings
+#   train   one gradient of ℒ for both fields (coarse: params 0–9, fine: 10–19), Adam
+#           (β₁ 0.9, β₂ 0.999, ε 10⁻⁷), learning rate lr0 → lr1 exponentially; each
+#           batch is a window of B rays at a random offset in the (pre-shuffled) ray list
+#   view    Ĉ_f of a chunk of rays, detached;  render  view over every chunk of one view
+#   trained the 20 weight tensors: coarse field 0–9, fine field 10–19, each in Field's order
+class NeRF(coarse: Field, fine: Field, Qc: Quadrature, Qf: Quadrature, smp: Sampler, enc: Encoding):
+    def λ(o: ℝ[b, 1, 3], d: ℝ[b, 1, 3]) → ℝ[b, 2, 3]:
+        n = len(o)
+        v: ℝ[b, 1, 3] = this.enc.unit(d)
+        ds: ℝ[b, 1, 12] = sin(v @ this.enc.Φd)
+        dc: ℝ[b, 1, 12] = cos(v @ this.enc.Φd)
+        t: ℝ[b, c, 1] = this.smp.coarse(n)
+        x: ℝ[b, c, 3] = t @ d + this.Qc.col @ o
+        h: ℝ[b, c, 257] = coarse(sin(x @ this.enc.Φx), cos(x @ this.enc.Φx))
+        w: ℝ[b, c, 1] = this.Qc.weights(relu(h[:, :, 0:1]) * this.enc.inside(x), t)
+        Cc: ℝ[b, 1, 3] = this.Qc.color(w, this.coarse.color(h[:, :, 1:257], ds, dc))
+        tq: ℝ[b, q, 1] = this.smp.merge(t, this.smp.fine(w, n))
+        xq: ℝ[b, q, 3] = tq @ d + this.Qf.col @ o
+        hq: ℝ[b, q, 257] = fine(sin(xq @ this.enc.Φx), cos(xq @ this.enc.Φx))
+        wq: ℝ[b, q, 1] = this.Qf.weights(relu(hq[:, :, 0:1]) * this.enc.inside(xq), tq)
+        Cf: ℝ[b, 1, 3] = this.Qf.color(wq, this.fine.color(hq[:, :, 1:257], ds, dc))
+        return this.enc.pack(Cc, Cf)
+    def loss(o: ℝ[b, 1, 3], d: ℝ[b, 1, 3], C: ℝ[b, 1, 3]) → ℝ:
+        e: ℝ[b, 2, 3] = this(o, d) - this.enc.pack(C, C)
+        return mean(e * e) * 2.0
+    def train(O: ℝ[n, 1, 3], D: ℝ[n, 1, 3], C: ℝ[n, 1, 3], steps: ℕ, B: ℝ, lr0: ℝ, lr1: ℝ, every: ℝ) → ℝ[k]:
+        z: ℝ = 0.0
+        mo: list = [z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z]
+        vo: list = [z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z]
+        hist: ℝ[k] = zeros(steps)
+        rec: ℝ[2] = zeros(2)
+        top: ℝ = len(O) - B
+        t: ℝ = 0.0
+        L: ℝ = 0.0
+        lr: ℝ = lr0
+        tick: ℝ = 0.0
+        for it: ℕ(steps):
+            s = uniform(0.0, top)
+            L = this.loss(O[s : s + B], D[s : s + B], C[s : s + B])
+            t = t + 1
+            lr = lr0 * exp(log(lr1 / lr0) * t / steps)
+            g: list = adam(grad(L, this.learnable_params), mo, vo, t)
+            this.coarse.update_params(lr, g[0 : 10])
+            this.fine.update_params(lr, g[10 : 20])
+            hist[it] = detach(L)
+            tick = tick + 1
+            if tick == every:
+                rec[0] = t
+                rec[1] = detach(L)
+                print(rec)
+                tick = 0.0
+        return hist
+    def view(o: ℝ[b, 1, 3], d: ℝ[b, 1, 3]) → ℝ[b, 1, 3]:
+        y: ℝ[b, 1, 3] = detach(this.enc.pick(this(o, d)))
+        return y
+    def render(O: ℝ[m, c, 1, 3], D: ℝ[m, c, 1, 3]) → ℝ[m, c, 1, 3]:
+        return for j: ℕ(len(O)) → this.view(O[j], D[j])
+    def trained() → list:
+        return this.learnable_params
+
+# Adam: turns the gradients g into update directions, using running averages
+# m, v of g and g² (both updated in place); t is the step number
+def adam(g: list, m: list, v: list, t: ℝ): list:
+    for i: ℕ(len(g)):
+        m[i] = 0.9 * m[i] + 0.1 * g[i]
+        v[i] = 0.999 * v[i] + 0.001 * g[i]**2
+        g[i] = m[i] / (1 - 0.9**t) / (sqrt(v[i] / (1 - 0.999**t)) + 1e-7)
+    return g
+
+# PSNR = −10 log₁₀ MSE of one view
+def psnr(x: ℝ[p1, p2, 1, 3], y: ℝ[p1, p2, 1, 3]): ℝ:
+    e: ℝ[p1, p2, 1, 3] = x - y
+    return -10.0 * log(mean(e * e)) / log(10.0)
+
+
+# --------------------------------------------------------------------------
+#  7. Initialization: Glorot-uniform weights (one bound per tensor), zero biases
+# --------------------------------------------------------------------------
+
+# a = √(6 / (fan_in + fan_out))
+def bound(fi: ℝ, fo: ℝ): ℝ:
+    return sqrt(6.0 / (fi + fo))
+
+def make_field(): Field:
+    a1: ℝ = bound(60.0, 256.0)
+    ah: ℝ = bound(256.0, 256.0)
+    aσ: ℝ = bound(256.0, 257.0)
+    ad: ℝ = bound(280.0, 128.0)
+    ao: ℝ = bound(128.0, 3.0)
+    Wγ: ℝ[4, 1, 30, 256] ~ 𝒰(0.0 - a1, a1, 4, 1, 30, 256)
+    Wh: ℝ[7, 1, 256, 256] ~ 𝒰(0.0 - ah, ah, 7, 1, 256, 256)
+    bh: ℝ[8, 1, 1, 256] ~ 𝒰(0.0, 1.0, 8, 1, 1, 256)
+    Wσ: ℝ[1, 256, 257] ~ 𝒰(0.0 - aσ, aσ, 1, 256, 257)
+    bσ: ℝ[1, 1, 257] ~ 𝒰(0.0, 1.0, 1, 1, 257)
+    Wd: ℝ[2, 1, 12, 128] ~ 𝒰(0.0 - ad, ad, 2, 1, 12, 128)
+    Wc: ℝ[1, 256, 128] ~ 𝒰(0.0 - ad, ad, 1, 256, 128)
+    bc: ℝ[1, 1, 128] ~ 𝒰(0.0, 1.0, 1, 1, 128)
+    Wo: ℝ[1, 128, 3] ~ 𝒰(0.0 - ao, ao, 1, 128, 3)
+    bo: ℝ[1, 1, 3] ~ 𝒰(0.0, 1.0, 1, 1, 3)
+    return Field(Wγ, Wh, 0.0 * bh, Wσ, 0.0 * bσ, Wd, Wc, 0.0 * bc, Wo, 0.0 * bo)
+
+
+# --------------------------------------------------------------------------
+#  8. Build, train, evaluate
+# --------------------------------------------------------------------------
+
+# γ(x / B) with L = 10 (the 1/B is folded into Φx), γ(d) with L = 4, and the small selectors
+Φx: ℝ[1, 3, 30] = freqs(10, 30) / Bx
+Φd: ℝ[1, 3, 12] = freqs(4, 12)
+col3: ℝ[1, 3, 1] = ones(3, 1)
+one3: ℝ[1, 1, 3] = ones(1, 3)
+ec: ℝ[1, 2, 1] = unit(2, 0)
+ef: ℝ[1, 2, 1] = unit(2, 1)
+pf: ℝ[1, 1, 2] = index(1, 2)
+enc: Encoding = Encoding(Φx, Φd, col3, one3, ec, ef, pf, Bx)
+
+# Eq. 3 on the Nc coarse samples
+Dc: ℝ[1, 64, 64] = differences(Nc)
+Uc: ℝ[1, 64, 64] = lower(Nc)
+tailc: ℝ[1, 64, 1] = last(Nc, 1e10)
+onec: ℝ[1, 1, 64] = ones(1, Nc)
+colc: ℝ[1, 64, 1] = ones(Nc, 1)
+Qc: Quadrature = Quadrature(Dc, Uc, tailc, onec, colc, one3)
+
+# Eq. 3 on all Nc + Nf samples
+Dq: ℝ[1, 192, 192] = differences(Nc + Nf)
+Uq: ℝ[1, 192, 192] = lower(Nc + Nf)
+tailq: ℝ[1, 192, 1] = last(Nc + Nf, 1e10)
+oneq: ℝ[1, 1, 192] = ones(1, Nc + Nf)
+colq: ℝ[1, 192, 1] = ones(Nc + Nf, 1)
+Qf: Quadrature = Quadrature(Dq, Uq, tailq, oneq, colq, one3)
+
+# Eq. 2 and §5.2 sampling
+Δ: ℝ = (far - near) / Nc
+ic: ℝ[1, 64, 1] = index(Nc, 1)
+kf: ℝ[1, 1, 128] = index(1, Nf)
+ρ: ℝ[1, 192, 1] = index(Nc + Nf, 1)
+Ic: ℝ[1, 64, 64] = eye(Nc)
+onef: ℝ[1, 1, 128] = ones(1, Nf)
+colf: ℝ[1, 128, 1] = ones(Nf, 1)
+smp: Sampler = Sampler(near, Δ, Nc, Nf, ic, kf, ρ, Uc, Ic, onec, colc, onef, colf, colq)
+
+coarse: Field = make_field()
+fine: Field = make_field()
+nerf: NeRF = NeRF(coarse, fine, Qc, Qf, smp, enc)
+
+# rays: [O, D, C] train (shuffled), [TO, TD, TC] test views in render chunks
+raw = torch.load("data/tiny_lego/rays.pt", DEVICE)
+O: ℝ[1000000, 1, 3] = raw[0]
+D: ℝ[1000000, 1, 3] = raw[1]
+C: ℝ[1000000, 1, 3] = raw[2]
+TO: ℝ[6, 40, 250, 1, 3] = raw[3]
+TD: ℝ[6, 40, 250, 1, 3] = raw[4]
+TC: ℝ[6, 40, 250, 1, 3] = raw[5]
+
+hist = nerf.train(O, D, C, iters, B, lr0, lr1, 50.0)
+
+views: ℝ[6, 40, 250, 1, 3] = for v: ℕ(6) → nerf.render(TO[v], TD[v])
+scores: ℝ[6] = for v: ℕ(6) → psnr(views[v], TC[v])
+print("test PSNR of the 6 held-out views (fine network), and their mean (paper Table 1 convention)")
+print(scores)
+print(sum(scores) / 6)
+
+out: list = [hist, views]
+saved = torch.save(out, "results/nerf_tiny_lego.pt")
+
+# the trained model
+weights: list = nerf.trained()
+saved_weights = torch.save(weights, "results/nerf_weights.pt")
