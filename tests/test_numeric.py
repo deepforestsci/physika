@@ -65,6 +65,7 @@ class TestPrecedence:
            "x: ℝ[3] = [1.0, 2.0, 3.0]\n"
            "\n"
            "neg_sq: ℝ = -a**2\n"
+           "neg_sq_brackets: ℝ = (-a)**2\n"
            "neg_sq_vec: ℝ[3] = -x**2\n"
            "gauss: ℝ[3] = exp(-x**2 / 2)\n"
            "q1: ℝ = a / (b * c**2)\n"
@@ -73,6 +74,7 @@ class TestPrecedence:
 
     ns = run_phyk(src)
     assert ns["neg_sq"] == -4.0
+    assert ns["neg_sq_brackets"] == 4.0
     assert ns["neg_sq_vec"].tolist() == [-1, -4, -9]
     assert ns["gauss"].tolist() == pytest.approx([0.6065, 0.1353, 0.0111],
                                                  abs=1e-4)
