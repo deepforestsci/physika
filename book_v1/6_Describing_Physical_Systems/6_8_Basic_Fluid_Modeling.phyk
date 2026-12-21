@@ -1,0 +1,104 @@
+# --------------------------------------------------------------------------
+# 6.8 Basic Fluid Modeling
+#
+# Velocity field (u, v, w) on the periodic box [0, 1)³, drifting at a
+# constant velocity c:   ∂u/∂t + (c · ∇) u = 0
+# Observations:          y = u(T) + 𝒩(b, σ)
+# Goal:                  recover c and b from y using gradients
+# --------------------------------------------------------------------------
+
+nx: ℝ = 16
+Δx: ℝ = 1.0 / nx
+π: ℝ = 3.141592653589793
+
+T: ℝ = 0.5
+Nt: ℝ = 25
+Δt: ℝ = T / Nt
+
+
+# Initial wave u₀: Taylor-Green vortex with A = 1, B = -1, C = 0
+def taylor_green(): ℝ[3, nx, nx, nx]:
+    x: ℝ[nx] = for i:ℕ(nx) → 2 * π * i * Δx
+    u = (for i:ℕ(nx) →
+           for j:ℕ(nx) →
+             for k:ℕ(nx) →
+               cos(x[i]) * sin(x[j]) * sin(x[k]))
+    v = (for i:ℕ(nx) →
+           for j:ℕ(nx) →
+             for k:ℕ(nx) →
+               -sin(x[i]) * cos(x[j]) * sin(x[k]))
+    return [u, v, zeros(nx, nx, nx)]
+
+class ConvectiveFluid:
+    c: ℝ[3]
+    u0: ℝ[3, nx, nx, nx]
+    def D(f: ℝ[3, nx, nx, nx]): ℝ[3, nx, nx, nx]:
+        out: ℝ[3, nx, nx, nx] = 0.0 * f
+        for d:ℕ(3):
+            out = out + c[d] * (f - roll(f, 1, d + 1)) / Δx
+        return out
+    def simulate(): ℝ[3, nx, nx, nx]:
+        u: ℝ[3, nx, nx, nx] = u0
+        for n:ℕ(Nt):
+            u = u - Δt * this.D(u)
+        return u
+
+u0: ℝ[3, nx, nx, nx] = taylor_green()
+
+# Fake measurements from a secret c and b
+true_c: ℝ[3] = [0.6, 0.3, 0.2]
+true_b: ℝ = 0.05
+σ: ℝ = 0.02
+
+true_fluid: ConvectiveFluid = ConvectiveFluid(true_c, u0)
+ε: ℝ[3, nx, nx, nx] ~ 𝒩(true_b, σ, 3, nx, nx, nx)
+y_obs: ℝ[3, nx, nx, nx] = true_fluid.simulate() + ε
+
+
+# Recover θ = [cx, cy, cz, b] by gradient descent
+def loss(θ: ℝ[4]): ℝ:
+    fluid: ConvectiveFluid = ConvectiveFluid(θ[0:3], u0)
+    return mean((fluid.simulate() + θ[3] - y_obs)**2)
+
+θ: ℝ[4] = [0.1, 0.1, 0.1, 0.0]
+lr: ℝ = 0.5
+
+for e:ℕ(200):
+    θ = θ - lr * grad(loss, θ)
+
+# should be close to [0.6, 0.3, 0.2, 0.05]
+θ
+
+
+# -----------------
+# Data for the plot
+# -----------------
+
+u_T: ℝ[3, nx, nx, nx] = true_fluid.simulate()      # solver at t = T, hidden c
+xs: ℝ[nx] = for i:ℕ(nx) → i * Δx                   # grid coordinates
+q: ℝ = nx / 4                                      # grid index of 1/4
+
+# (a) u₀ on the slice z = 1/4 (rows y, columns x) and its vorticity
+#     ω = ∂v/∂x − ∂u/∂y, central differences on the periodic grid
+u0_xy: ℝ[nx, nx] = for j:ℕ(nx) → for i:ℕ(nx) → u0[0, i, j, q]
+v0_xy: ℝ[nx, nx] = for j:ℕ(nx) → for i:ℕ(nx) → u0[1, i, j, q]
+
+def central_diff(f: ℝ[nx, nx], axis: ℝ): ℝ[nx, nx]:
+    out: ℝ[nx, nx] = 0.0 * f
+    out = out + (roll(f, -1, axis) - roll(f, 1, axis)) / (2 * Δx)
+    return out
+
+ω_xy: ℝ[nx, nx] = central_diff(v0_xy, 1) - central_diff(u0_xy, 0)
+
+# (b) u along x at y = z = 1/4: solver and observations on the grid
+uT_line: ℝ[nx] = for i:ℕ(nx) → u_T[0, i, q, q]
+y_line: ℝ[nx] = for i:ℕ(nx) → y_obs[0, i, q, q]
+
+# and the exact solution u(x, T) = u₀(x − cT) on a fine line
+def tg_u(x: ℝ, y: ℝ, z: ℝ): ℝ:
+    return cos(2 * π * x) * sin(2 * π * y) * sin(2 * π * z)
+
+nf: ℝ = 200
+xf: ℝ[nf] = for i:ℕ(nf) → i / (nf - 1)
+u0_line: ℝ[nf] = for i:ℕ(nf) → tg_u(xf[i], 0.25, 0.25)
+exact_line: ℝ[nf] = for i:ℕ(nf) → tg_u(xf[i] - true_c[0] * T, 0.25 - true_c[1] * T, 0.25 - true_c[2] * T)
