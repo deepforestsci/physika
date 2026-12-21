@@ -1,0 +1,136 @@
+# ==========================================================================
+#  Data: forced homogeneous isotropic turbulence at 32³ (DNS)
+#
+#  Pseudo-spectral, triply periodic box [0, 2π)³, Heun time stepping. The
+#  large scales are forced so that the total energy stays constant.
+#  Takes about 75 s.  Run (from this folder):  physika hit_data.phyk  → hit32.pt
+# ==========================================================================
+
+nx: ℝ = 32                 # grid points per direction
+Re: ℝ = 25.0               # Reynolds number
+Δt: ℝ = 0.01               # solver time step
+
+
+# --------------------------------------------------------------------------
+#  1. Fourier space
+# --------------------------------------------------------------------------
+
+# wavenumber of grid index a:  0, 1, …, nx/2, −nx/2 + 1, …, −1
+def freq(a: ℝ): ℝ:
+    k: ℝ = a
+    if a > nx / 2:
+        k = a - nx
+    return k
+
+# elementwise: 1 where x < r, else 0
+def below(x: ℝ[n, n, n], r: ℝ): ℝ[n, n, n]:
+    if x < r + 0.0 * x:
+        return 1.0 + 0.0 * x
+    else:
+        return 0.0 * x
+
+# elementwise: 1 / x, with 1 / 0 ↦ 0 (the mean mode k = 0 is left alone)
+def recip(x: ℝ[n, n, n]): ℝ[n, n, n]:
+    if x > 0.0 * x:
+        return 1.0 / x
+    else:
+        return 0.0 * x
+
+k1: ℝ[nx] = for a: ℕ(nx) → freq(a)
+one1: ℝ[nx] = 0.0 * k1 + 1.0
+one2: ℝ[nx, nx] = for a: ℕ(nx) → one1
+kx: ℝ[nx, nx, nx] = for a: ℕ(nx) → k1[a] * one2
+ky: ℝ[nx, nx, nx] = for a: ℕ(nx) → for b: ℕ(nx) → k1[b] * one1
+kz: ℝ[nx, nx, nx] = for a: ℕ(nx) → for b: ℕ(nx) → k1
+k2: ℝ[nx, nx, nx] = kx**2 + ky**2 + kz**2
+kk: ℝ[nx, nx, nx] = sqrt(k2)
+k2inv: ℝ[nx, nx, nx] = recip(k2)
+resolved: ℝ[nx, nx, nx] = below(kk, nx / 3)    # 2/3 rule: (u · ∇)u is alias-free
+low: ℝ[nx, nx, nx] = below(kk, 2.5) - below(kk, 0.5)   # forced modes, 0 < |k| < 2.5
+
+def Finv(U: ℂ[n, n, n]): ℝ[n, n, n]:
+    return real(ifftn(U))
+
+# ∂f/∂xⱼ = F⁻¹(i kⱼ F(f))
+def ddx(f: ℝ[n, n, n], k: ℝ[n, n, n]): ℝ[n, n, n]:
+    return Finv(1j * k * fftn(f))
+
+# (u · ∇) f
+def adv(u: ℝ[3, n, n, n], f: ℝ[n, n, n]): ℝ[n, n, n]:
+    return u[0] * ddx(f, kx) + u[1] * ddx(f, ky) + u[2] * ddx(f, kz)
+
+# F⁻¹(M F(u)), componentwise
+def smul(u: ℝ[3, n, n, n], M: ℝ[n, n, n]): ℝ[3, n, n, n]:
+    return [Finv(M * fftn(u[0])), Finv(M * fftn(u[1])), Finv(M * fftn(u[2]))]
+
+# Û = M · (U − (k · U / k · k) k): keeps the modes where M = 1 and removes the
+# divergence, which is what the pressure does
+def project(u: ℝ[3, n, n, n], M: ℝ[n, n, n]): ℝ[3, n, n, n]:
+    Ux: ℂ[n, n, n] = M * fftn(u[0])
+    Uy: ℂ[n, n, n] = M * fftn(u[1])
+    Uz: ℂ[n, n, n] = M * fftn(u[2])
+    kU: ℂ[n, n, n] = (kx * Ux + ky * Uy + kz * Uz) * k2inv
+    return [Finv(Ux - kx * kU), Finv(Uy - ky * kU), Finv(Uz - kz * kU)]
+
+# |U(k)|², summed over the three components
+def power(u: ℝ[3, n, n, n]): ℝ[n, n, n]:
+    return abs(fftn(u[0]))**2 + abs(fftn(u[1]))**2 + abs(fftn(u[2]))**2
+
+
+# --------------------------------------------------------------------------
+#  2. Solver
+#
+#  Forcing f = A u_low, with A chosen to put back in 0 < |k| < 2.5 exactly the
+#  energy that viscosity removes. In Fourier space, u_low = smul(u, low) and
+#  −∇²u = smul(u, k²).
+# --------------------------------------------------------------------------
+
+def rhs(u: ℝ[3, n, n, n]): ℝ[3, n, n, n]:
+    P: ℝ[n, n, n] = power(u)
+    A: ℝ = sum(k2 * P) / sum(low * P) / Re
+    nonlinear: ℝ[3, n, n, n] = [adv(u, u[0]), adv(u, u[1]), adv(u, u[2])]
+    return project(smul(u, low) * A - smul(u, k2) / Re - nonlinear, resolved)
+
+# Heun's method (RK2)
+def step(u: ℝ[3, n, n, n]): ℝ[3, n, n, n]:
+    r1: ℝ[3, n, n, n] = rhs(u)
+    return u + 0.5 * Δt * (r1 + rhs(u + Δt * r1))
+
+# m snapshots, s solver steps apart
+def simulate(u0: ℝ[3, n, n, n], m: ℕ, s: ℕ): ℝ[m, 3, n, n, n]:
+    traj: ℝ[m, 3, n, n, n] = zeros(m, 3, nx, nx, nx)
+    u: ℝ[3, n, n, n] = u0
+    for i: ℕ(m):
+        traj[i] = u
+        for j: ℕ(s):
+            u = step(u)
+    return traj
+
+# turbulent kinetic energy  e = ½ ⟨|u|²⟩
+def energy(u: ℝ[3, n, n, n]): ℝ:
+    return 0.5 * sum(u**2) / nx**3
+
+
+# --------------------------------------------------------------------------
+#  3. Data
+# --------------------------------------------------------------------------
+
+# grid points
+g1: ℝ[nx] = for a: ℕ(nx) → 2 * 3.141592653589793 * a / nx
+x: ℝ[nx, nx, nx] = for a: ℕ(nx) → g1[a] * one2
+y: ℝ[nx, nx, nx] = for a: ℕ(nx) → for b: ℕ(nx) → g1[b] * one1
+z: ℝ[nx, nx, nx] = for a: ℕ(nx) → for b: ℕ(nx) → g1
+
+# a few large-scale modes with arbitrary phases (no symmetry), made
+# divergence-free with e = 3/2 (u′ = 1), then run for 30 time units until the
+# turbulence is fully developed
+u_init: ℝ[3, nx, nx, nx] = project([sin(y + 2 * z + 1.3) + cos(x - y + 0.4),
+                                    sin(z + 2 * x + 2.1) + cos(y - z + 1.7),
+                                    sin(x + 2 * y + 0.6) + cos(z - x + 2.9)], low)
+u_init = u_init * sqrt(1.5 / energy(u_init))
+spin_up: ℝ[2, 3, nx, nx, nx] = simulate(u_init, 2, 30 / Δt)
+u_spun: ℝ[3, nx, nx, nx] = spin_up[1]
+
+# 631 snapshots, 17 solver steps (0.17 time units, about τ / 10) apart
+data: ℝ[631, 3, nx, nx, nx] = simulate(u_spun, 631, 17)
+saved = torch.save(data, "hit32.pt")
