@@ -1,0 +1,91 @@
+# ----------------------------
+# Example file to demonstrate 
+# use of subscript variables
+#
+# * program level
+# * function level
+# * class level
+# * differentiability
+# ----------------------------
+
+
+
+# --------------------
+# program level
+# --------------------
+
+
+# subscript digits
+x₀: ℝ = 1.5
+x₁: ℝ = 4.0
+
+# multi-digit subscripts
+x₁₂: ℝ = 0.25
+
+# subscript letters
+vₓ: ℝ = 2.0
+vᵢ: ℝ = 3.0
+
+# a Greek letter with a subscript
+θ₁: ℝ = 0.5
+
+# some basic operations
+sum₀: ℝ = x₀ + x₁
+product₀: ℝ = vₓ * vᵢ
+
+
+print(sum₀)
+print(product₀)
+
+
+# --------------------
+# function level
+# --------------------
+
+def displacement(x₀: ℝ, v₀: ℝ, t: ℝ): ℝ:
+    return x₀ + v₀ * t
+
+def kinetic_energy(m₁: ℝ, vₓ: ℝ): ℝ:
+    return 0.5 * m₁ * vₓ**2
+
+xₜ: ℝ = displacement(0.0, 2.0, 3.0)
+print(xₜ)
+
+eₖ: ℝ = kinetic_energy(2.0, 3.0)
+print(eₖ)
+
+
+
+# --------------------
+# class level
+# --------------------
+
+class Particle:
+    m₁, x₀, vₓ : ℝ
+    def position(t: ℝ) : ℝ:
+        return this.x₀ + this.vₓ * t
+    def energy() : ℝ:
+        return 0.5 * this.m₁ * this.vₓ * this.vₓ
+
+particle₁ : Particle = Particle(2.0, 1.0, 3.0)
+
+pos₁ : ℝ = particle₁.position(2.0)
+eₖ₁ : ℝ = particle₁.energy()
+
+print(pos₁)
+print(eₖ₁)
+
+
+
+# --------------------
+# differentiability
+# --------------------
+
+
+def f(x₁ : ℝ): ℝ:
+    return x₁**2
+
+xₐ : ℝ = 3.0
+fₐ : ℝ = f(xₐ)
+dfₐ : ℝ = grad(f(xₐ), xₐ)
+print(dfₐ)

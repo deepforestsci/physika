@@ -1434,6 +1434,106 @@ Additional Identifier Characters
      - Combining Diaeresis (e.g - q̈)
 
 
+Superscript notation
+--------------------
+
+Physika supports subscript characters as identifiers, See
+:ref:`Subscript notation <subscript-examples>` example file for examples.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 15 25
+
+   * - Symbol
+     - Unicode
+     - Name
+   * - ₀
+     - U+2080
+     - subscript zero
+   * - ₁
+     - U+2081
+     - subscript one
+   * - ₂
+     - U+2082
+     - subscript two
+   * - ₃
+     - U+2083
+     - subscript three
+   * - ₄
+     - U+2084
+     - subscript four
+   * - ₅
+     - U+2085
+     - subscript five
+   * - ₆
+     - U+2086
+     - subscript six
+   * - ₇
+     - U+2087
+     - subscript seven
+   * - ₈
+     - U+2088
+     - subscript eight
+   * - ₉
+     - U+2089
+     - subscript nine
+   * - ₐ
+     - U+2090
+     - Latin subscript small letter a
+   * - ₑ
+     - U+2091
+     - Latin subscript small letter e
+   * - ₒ
+     - U+2092
+     - Latin subscript small letter o
+   * - ₓ
+     - U+2093
+     - Latin subscript small letter x
+   * - ₔ
+     - U+2094
+     - Latin subscript small letter schwa
+   * - ₕ
+     - U+2095
+     - Latin subscript small letter h
+   * - ₖ
+     - U+2096
+     - Latin subscript small letter k
+   * - ₗ
+     - U+2097
+     - Latin subscript small letter l
+   * - ₘ
+     - U+2098
+     - Latin subscript small letter m
+   * - ₙ
+     - U+2099
+     - Latin subscript small letter n
+   * - ₚ
+     - U+209A
+     - Latin subscript small letter p
+   * - ₛ
+     - U+209B
+     - Latin subscript small letter s
+   * - ₜ
+     - U+209C
+     - Latin subscript small letter t
+   * - ᵢ
+     - U+1D62
+     - Latin subscript small letter i
+   * - ᵣ
+     - U+1D63
+     - Latin subscript small letter r
+   * - ᵤ
+     - U+1D64
+     - Latin subscript small letter u
+   * - ᵥ
+     - U+1D65
+     - Latin subscript small letter v
+   * - ⱼ
+     - U+2C7C
+     - Latin Subscript Small Letter J
+
+
+
 
 Modifier letters
 ----------------
