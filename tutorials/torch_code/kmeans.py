@@ -99,12 +99,8 @@ def data_max(X):
     return m
 
 def rand_centroid(lo, hi):
-<<<<<<< HEAD
     DIM = int(lo.shape[0])
-    s = torch.distributions.Uniform(0.0, 1.0).rsample((int(DIM),))
-=======
     s = torch.distributions.Uniform(0.0, 1.0).rsample((int(DIM),)).to(DEVICE)
->>>>>>> 821356f (Move random samples to DEVICE)
     return (lo + (s * (hi - lo)))
 
 def kmeans(X):
