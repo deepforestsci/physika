@@ -6,8 +6,10 @@ POWERS = {
 import unicodedata
 
 # same as SUB (lexer.py) but as list of numbers
-_SUB_CODEPOINTS = [*range(0x2080, 0x208A), *range(0x2090, 0x209D),
-                   *range(0x1D62, 0x1D66), 0x2C7C]
+_SUB_CODEPOINTS = [
+    *range(0x2080, 0x208A), *range(0x2090, 0x209D), *range(0x1D62, 0x1D66),
+    0x2C7C
+]
 
 _MANGLE = {
     "\u2202": "partial_",
