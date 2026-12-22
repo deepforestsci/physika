@@ -21,14 +21,14 @@ Voltage(10.0, 10.0)
 # Capa: Capacitance C in farads
 # Ress: Resistance R in ohms
 # Vf: Target capacitor voltage at the end of charging (V)
-Capa, Ress: R = 1.0, 10.0
-Vf: R = 10.0
+Capa, Ress: ℝ = 1.0, 10.0
+Vf: ℝ = 10.0
 
 # f: Right-hand side of the ODE dx/dt = f(x)
 # x: Current state
 # dt: Time step
 # One step of the classical fourth-order Runge-Kutta method
-def rk4_step(f: ODE, x: R[m], dt: R): R[m]:
+def rk4_step(f: ODE, x: ℝ[m], dt: ℝ): ℝ[m]:
     k1 = f(x)
     k2 = f(x + 0.5 * dt * k1)
     k3 = f(x + 0.5 * dt * k2)
@@ -40,9 +40,9 @@ def rk4_step(f: ODE, x: R[m], dt: R): R[m]:
 # dt: Time step
 # n: Number of steps
 # Takes n RK4 steps from x0 and returns the final state
-def rk4_solve(f: ODE, x0: R[m], dt: R, n: N): R[m]:
+def rk4_solve(f: ODE, x0: ℝ[m], dt: ℝ, n: ℕ): ℝ[m]:
     x = x0
-    for k: N(n):
+    for k: ℕ(n):
         x = rk4_step(f, x, dt)
     return x
 
@@ -50,19 +50,19 @@ def rk4_solve(f: ODE, x0: R[m], dt: R, n: N): R[m]:
 # Right-hand side of the RC circuit: dV/dt = (u - V) / (R C), du/dt = 0
 # u is part of the state, so it stays constant during one RK4 solve.
 # Multiplying by [1.0, 0.0] puts dV/dt in the first entry and 0 in the second.
-def rc_source(x: R[2]): R[2]:
+def rc_source(x: ℝ[2]): ℝ[2]:
     return (x[1] - x[0]) / (Ress * Capa) * [1.0, 0.0]
 
 # u: Source voltage on each of the 20 time intervals, constant within an interval
 # Simulates the charging and returns [final capacitor voltage, energy lost]
-def charge(u: R[20]): R[2]:
-    x: R[2] = [0.0, 0.0]
-    W: R = 0.0
-    for j: N(20):
-        V0: R = x[0]
+def charge(u: ℝ[20]): ℝ[2]:
+    x: ℝ[2] = [0.0, 0.0]
+    W: ℝ = 0.0
+    for j: ℕ(20):
+        V0: ℝ = x[0]
         x = rk4_solve(rc_source, [V0, u[j]], 0.2, 10)
         W = W + u[j] * Capa * (x[0] - V0)
-    out: R[2] = [0.0, 0.0]
+    out: ℝ[2] = [0.0, 0.0]
     out[0] = x[0]
     out[1] = W - 0.5 * Capa * x[0] * x[0]
     return out
@@ -70,17 +70,17 @@ def charge(u: R[20]): R[2]:
 # u: Source voltage on each of the 20 time intervals
 # Objective to minimize: the energy lost in the resistor, plus the penalty
 # 100 (V - Vf)², which pushes the final capacitor voltage to Vf.
-def loss(u: R[20]): R:
-    x: R[2] = [0.0, 0.0]
-    W: R = 0.0
-    for j: N(20):
-        V0: R = x[0]
+def loss(u: ℝ[20]): ℝ:
+    x: ℝ[2] = [0.0, 0.0]
+    W: ℝ = 0.0
+    for j: ℕ(20):
+        V0: ℝ = x[0]
         x = rk4_solve(rc_source, [V0, u[j]], 0.2, 10)
         W = W + u[j] * Capa * (x[0] - V0)
     return (W - 0.5 * Capa * x[0] * x[0]) + 100.0 * (x[0] - Vf) ** 2
 
 # Start from a constant 10 V source, a plain step input
-u: R[20] = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0,
+u: ℝ[20] = [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0,
             10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
 
 # Before training, V ends near 9.82 V and about 50 J (½ C Vf²) is lost in the resistor
@@ -88,8 +88,8 @@ charge(u)
 loss(u)
 
 # Gradient descent on the 20 source voltages
-lr: R = 0.05
-for epoch: N(1000):
+lr: ℝ = 0.05
+for epoch: ℕ(1000):
     u = u - lr * grad(loss(u), u)
 
 # The least loss comes from charging with a constant current I = C Vf / T = 0.25 A.
