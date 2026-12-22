@@ -1,7 +1,7 @@
 Throwing a Ball with a Franka Panda Arm
 =======================================
 
-In this tutorial we implement the Franka Panda ball throw of Qiao et al. [Qiao2021]_ in Physika.
+In this tutorial we implement the Franka Panda ball throw from the paper [Qiao2021]_ in Physika.
 
 Introduction
 ------------
@@ -12,7 +12,7 @@ All we control is the torque at each joint, at every small step of time. A torqu
 
 The fingers hold the ball by pushing on it, and friction keeps it from slipping. Once the arm swings and the ball leaves the hand, only gravity acts on it.
 
-We write all of this in Physika, step by step. A throw is scored by its loss, the distance between the point where the ball ends up and the target, divided by :math:`\sqrt{3}`. To improve the throw we need the gradient of this loss with respect to every torque, which tells us how the loss changes when one torque changes. Qiao et al. worked this gradient out by hand. Here a single call to ``∇`` computes it from the Physika code, and Adam uses it to update the torques.
+We write all of this in Physika, step by step. A throw is scored by its loss, the distance between the point where the ball ends up and the target, divided by :math:`\sqrt{3}`. To improve the throw we need the gradient of this loss with respect to every torque, which tells us how the loss changes when one torque changes. The authors of that paper, Qiao et al., worked this gradient out by hand. Here a single call to ``∇`` computes it from the Physika code, and Adam uses it to update the torques.
 
 The video below is the throw our Physika code produces, replayed in the MeshCat 3D viewer.
 
@@ -24,14 +24,14 @@ The video below is the throw our Physika code produces, replayed in the MeshCat 
     </video>
     </div>
 
-.. centered:: Figure 1: The throw computed by the Physika code on this page, replayed in the MeshCat 3D viewer. The blue ball leaves the fingers and flies toward the red target. Table 1 compares this motion with the code released with the paper [DiffArticulated]_.
+.. centered:: Figure 1: The throw from [Qiao2021]_ computed by the Physika code on this page, replayed in the MeshCat 3D viewer. The blue ball leaves the fingers and flies toward the red target. Table 1 compares this motion with the code released with the paper [DiffArticulated]_.
 
 We start with the robot's data.
 
 The Robot and Its URDF
 ----------------------
 
-The Panda has a fixed base, seven turning joints that make up the arm, and a hand with two sliding fingers. Its data comes from ``panda.urdf``, in the code Qiao et al. released with the paper [DiffArticulated]_. A URDF is a text file that lists the links of a robot, which are its rigid pieces, and the joints that connect them. Each joint is followed by one link, so joint ``i`` and link ``i`` go together. We number them from 0 to 8: joint 0 is ``panda_joint1`` in the file, joint 6 is ``panda_joint7``, and joints 7 and 8 are the fingers.
+The Panda has a fixed base, seven turning joints that make up the arm, and a hand with two sliding fingers. Its data comes from ``panda.urdf`` in [DiffArticulated]_. A URDF is a text file that lists the links of a robot, which are its rigid pieces, and the joints that connect them. Each joint is followed by one link, so joint ``i`` and link ``i`` go together. We number them from 0 to 8: joint 0 is ``panda_joint1`` in the file, joint 6 is ``panda_joint7``, and joints 7 and 8 are the fingers.
 
 .. code-block:: text
 
@@ -47,7 +47,17 @@ The Panda has a fixed base, seven turning joints that make up the arm, and a han
     mass: ℝ[n_joints] = [2.7, 2.73, 2.04, 2.08, 3.0, 1.3, 0.2, 3.0, 3.0]
     com: ℝ[n_joints, n_space] = [[0.0, -0.04, -0.05], [0.0, -0.04, 0.06], [0.01, 0.01, -0.05], [-0.03, 0.03, 0.02], [0.0, 0.04, -0.12], [0.04, 0.0, 0.0], [0.0, 0.0, 0.08], [0.0, 0.01, 0.02], [0.0, -0.01, 0.02]]
 
-``n_space`` is 3, the number of entries of a point in space, and ``n_spatial`` is 6, the number of entries of a spatial vector, which stacks two of them. They replace the plain 3 and 6 wherever a size is meant. ``parent[i]`` is the joint that comes before joint ``i``, with -1 for the fixed base. The arm is a plain chain, and both fingers hang from joint 6. ``n_fingers`` is 2 and ``fingers`` is 7, the index of the first finger, because the fingers are the last two joints. A joint of type ``jt = 0`` turns about its ``axis`` and one with ``jt = 1`` slides along it. ``xyz`` and ``rpy`` place each joint relative to its parent. ``xyz`` is a shift in metres, and ``rpy`` is a turn given as three angles, a roll about x, a pitch about y and a yaw about z. ``mass`` is in kilograms, and ``com`` is the centre of mass of the link, the point where it balances.
+``n_space`` is 3, the number of entries of a point in space, and ``n_spatial`` is 6, the number of entries of a spatial vector, which stacks two of them. They replace the plain 3 and 6 wherever a size is meant. Every array below has one row per joint, with values copied from ``panda.urdf``.
+
+- ``parent``: ℝ[n_joints]: the joint before joint ``i``, with -1 for the fixed base. The arm is a plain chain, and both fingers hang from joint 6.
+- ``jt``: ℝ[n_joints]: 0 for a joint that turns about its axis, 1 for one that slides along it.
+- ``axis``: ℝ[n_joints, n_space]: the direction it turns about or slides along. The arm joints use z, the fingers y and -y.
+- ``xyz``: ℝ[n_joints, n_space]: a shift in metres from the parent to the joint.
+- ``rpy``: ℝ[n_joints, n_space]: the turn from the parent, as a roll about x, a pitch about y and a yaw about z.
+- ``mass``: ℝ[n_joints]: mass of the link in kilograms.
+- ``com``: ℝ[n_joints, n_space]: centre of mass of the link, the point where it balances.
+
+``n_fingers`` is 2 and ``fingers`` is 7, the index of the first finger, because the fingers are the last two joints.
 
 .. note::
 
