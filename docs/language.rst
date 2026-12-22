@@ -85,7 +85,7 @@ Variables are declared with a type annotation:
 
 .. code-block:: text
 
-   x : ℝ = [1.0, 2.0, 3.0, 5.0, 6.0, 7.0]
+   x : ℝ[6] = [1.0, 2.0, 3.0, 5.0, 6.0, 7.0]
    y : ℝ[3] = x[0:2] + x[0:2]
    z : ℝ[3] = y + [1, 3, 4]
 
