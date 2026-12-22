@@ -17,7 +17,7 @@ def euclidean_distance(p1: ℝ[n], p2: ℝ[n]): ℝ:
 # y: Position at which field is calculated
 # Electric Field
 def E(q: ℝ, x: ℝ[3], y: ℝ[3]): ℝ[3]:
-    dist: R = euclidean_distance(x, y)
+    dist: ℝ = euclidean_distance(x, y)
     return (1 / (4 * π * ε0)) * (q / dist**2) * ((y - x) / dist)
 
 E(1.0e-9, [1.0, 1.0, 1.0], [0.0, 0.0, 0.0])
@@ -26,8 +26,8 @@ E(1.0e-9, [1.0, 1.0, 1.0], [0.0, 0.0, 0.0])
 # x: Positions of each particle
 # x2: Position at which field is calculated
 # Electric Field due to multiple charges
-def E_n(q: R[n], x: R[n, 3], x2: R[3]): R[3]:
-    total: R[3] = zeros(3)
+def E_n(q: ℝ[n], x: ℝ[n, 3], x2: ℝ[3]): ℝ[3]:
+    total: ℝ[3] = zeros(3)
     for i:
         total += E(q[i], x[i], x2)
     return total
