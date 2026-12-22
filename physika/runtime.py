@@ -1061,3 +1061,37 @@ def detach_grad(x):
     True
     """
     return x.detach().requires_grad_(True)
+
+
+def plot(xs, ys):
+    """
+    Create a scatter plot.
+
+    Parameters
+    ----------
+    xs: array or tensor
+        Values along the x-axis.
+    ys: array or tensor
+        Values along the y-axis. Must have the same length as ``xs``.
+
+    Returns
+    -------
+    None
+        Displays a scatter plot using matplotlib.
+
+    Examples
+    --------
+    >>> xs = tensor([1.0, 2.0, 3.0, 4.0])
+    >>> ys = tensor([1.0, 4.0, 9.0, 16.0])
+    >>> plot(xs, ys)
+    """
+    import matplotlib.pyplot as plt
+
+    if isinstance(xs, torch.Tensor):
+        xs = xs.detach().cpu().numpy()
+
+    if isinstance(ys, torch.Tensor):
+        ys = ys.detach().cpu().numpy()
+
+    plt.scatter(xs, ys)
+    plt.show()
