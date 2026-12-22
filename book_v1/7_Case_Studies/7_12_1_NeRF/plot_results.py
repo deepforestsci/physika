@@ -15,7 +15,8 @@ import numpy as np
 import torch
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-RESULT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "results", "nerf_tiny_lego.pt")
+RESULT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    ROOT, "results", "nerf_tiny_lego.pt")
 RAYS = os.path.join(ROOT, "data", "tiny_lego", "rays.pt")
 FIGS = os.path.join(ROOT, "figs")
 H = W = 100
@@ -25,17 +26,24 @@ SERIES = "#2a78d6"
 
 
 def psnr(a, b):
-    return -10.0 * np.log10(np.mean((a - b) ** 2))
+    return -10.0 * np.log10(np.mean((a - b)**2))
 
 
 def main():
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    plt.rcParams.update({"figure.facecolor": SURFACE, "axes.facecolor": SURFACE,
-                         "savefig.facecolor": SURFACE, "text.color": INK, "axes.labelcolor": INK2,
-                         "xtick.color": INK2, "ytick.color": INK2, "axes.edgecolor": RULE,
-                         "font.size": 9})
+    plt.rcParams.update({
+        "figure.facecolor": SURFACE,
+        "axes.facecolor": SURFACE,
+        "savefig.facecolor": SURFACE,
+        "text.color": INK,
+        "axes.labelcolor": INK2,
+        "xtick.color": INK2,
+        "ytick.color": INK2,
+        "axes.edgecolor": RULE,
+        "font.size": 9
+    })
 
     hist, views = torch.load(RESULT, map_location="cpu", weights_only=True)
     hist = hist.numpy()
@@ -58,8 +66,12 @@ def main():
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
     ax.grid(axis="y", color=RULE, lw=0.5, alpha=0.6)
-    ax.set_title(f"Training loss (Eq. 6), {k}-step moving average; final ≈ {avg[-1]:.4f} "
-                 f"(≈ {-10 * np.log10(avg[-1] / 2):.1f} dB per network)", loc="left", fontsize=10)
+    ax.set_title(
+        f"Training loss (Eq. 6), {k}-step moving average; "
+        f"final ≈ {avg[-1]:.4f} "
+        f"(≈ {-10 * np.log10(avg[-1] / 2):.1f} dB per network)",
+        loc="left",
+        fontsize=10)
     fig.tight_layout()
     fig.savefig(os.path.join(FIGS, "04_training.png"), dpi=130)
     plt.close(fig)
@@ -68,17 +80,25 @@ def main():
     n = len(pred)
     fig, axes = plt.subplots(2, n, figsize=(1.9 * n, 4.4))
     for v in range(n):
-        for r, (img, lab) in enumerate([(gt[v], "ground truth"), (pred[v], f"NeRF  {scores[v]:.1f} dB")]):
+        for r, (img, lab) in enumerate([(gt[v], "ground truth"),
+                                        (pred[v], f"NeRF  {scores[v]:.1f} dB")
+                                        ]):
             axes[r, v].imshow(img)
             axes[r, v].axis("off")
-            axes[r, v].set_title(f"view {100 + v}: {lab}" if r == 0 else lab, fontsize=8, color=INK2)
-    fig.suptitle(f"Held-out test views, mean PSNR {np.mean(scores):.2f} dB", x=0.01, ha="left", fontsize=10)
+            axes[r, v].set_title(f"view {100 + v}: {lab}" if r == 0 else lab,
+                                 fontsize=8,
+                                 color=INK2)
+    fig.suptitle(f"Held-out test views, mean PSNR {np.mean(scores):.2f} dB",
+                 x=0.01,
+                 ha="left",
+                 fontsize=10)
     fig.tight_layout()
     fig.savefig(os.path.join(FIGS, "05_test_views.png"), dpi=130)
     plt.close(fig)
 
     print(f"steps {len(hist)}, final loss (50-step avg) {avg[-1]:.5f}")
-    print("test PSNR per view:", " ".join(f"{s:.2f}" for s in scores), f"| mean {np.mean(scores):.2f} dB")
+    print("test PSNR per view:", " ".join(f"{s:.2f}" for s in scores),
+          f"| mean {np.mean(scores):.2f} dB")
 
 
 if __name__ == "__main__":
