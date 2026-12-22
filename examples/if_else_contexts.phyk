@@ -80,3 +80,18 @@ else:
     y = x**2 + 2
 
 y
+
+
+# if-else condition between `ℕ` and `ℝ` (type promotion)
+
+
+def compare_values(n: ℕ, r: ℝ): ℝ:
+    if n > r:
+        return n
+    else:
+        return r
+
+n: N = 1
+r: R = 2.0
+
+compare_values(n, r)

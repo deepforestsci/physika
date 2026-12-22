@@ -34,6 +34,9 @@ def classify(x):
         else:
             return 0
 
+def compare_values(n, r):
+    return torch.where(torch.as_tensor(n > r), n, r)
+
 # === Classes ===
 class PiecewiseNet(nn.Module):
     def __init__(self, threshold):
@@ -82,3 +85,6 @@ if x > 0.5:
 else:
     y = ((x ** 2) + 2)
 print(y)
+n = 1
+r = 2.0
+print(compare_values(n, r))
