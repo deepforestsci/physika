@@ -1,0 +1,28 @@
+def relu(x: R): R:
+    if x > 0:
+        return x
+    else:
+        return 0.0
+
+def relu4d(x: ℝ[B,C,H,W]): ℝ[B,C,H,W]:
+    B, C, H, W = size(x)
+    y: ℝ[B,C,H,W] = zeros(B,C,H,W)
+    for b:N(B):
+        for c:N(C):
+            for h:N(H):
+                for w:N(W):
+                    y[b,c,h,w] = relu(x[b,c,h,w])
+    return y
+
+
+def relu5d(x: ℝ[B,C,H,W,D]): ℝ[B,C,H,W,D]:
+    B,C,H,W,D = size(x)
+    y: ℝ[B,C,H,W,D] = zeros(B,C,H,W,D)
+    for b:N(B):
+        for c:N(C):
+            for h:N(H):
+                for w:N(W):
+                    for d:N(D):
+                        y[b,c,h,w,d] = relu(x[b,c,h,w,d])
+    return y
+

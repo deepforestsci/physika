@@ -1,0 +1,79 @@
+
+from wigner_d import wigner_D
+
+def setup_so3_ft(b: N, grid: ℝ[n_spatial, 3]): ℝ[n_spatial, nspec, 2]:
+    n_spatial, n = size(grid)
+    nspec = 0
+    for l:N(b):
+        nspec += (2*l + 1) * (2*l + 1)
+    F: ℝ[n_spatial, nspec, 2] = zeros(n_spatial, nspec, 2)
+    for i:N(n_spatial):
+        beta = [grid[i, 0]]
+        alpha = [grid[i, 1]]
+        gamma = [grid[i, 2]]
+        start = 0
+        for l:N(b):
+            L = 2*l + 1
+            D = wigner_D(l, alpha, beta, gamma)
+            Q = change_basis_real_to_complex(l)
+            D_complex = Q @ to_complex(D[0]) @ conj(Qᵀ)
+            D_real = view_as_real(resolve_conj(conj(D_complex)))
+            F[i, start:start+L*L, :] = view(D_real, L*L, 2)
+            start += L*L
+    return F
+
+
+def sso3_rft(x: ℝ[B, n_spatial], b: N, grid: ℝ[n_spatial, 3]): ℝ[nspec, B, 2]:
+    B, n = size(x)
+    F = setup_so3_ft(b, grid)
+    x = view(x, B, n)
+    x = einsum("ia,afc->fic", x, F)
+    return x
+
+def so3_rft(x: ℝ[I,O,m], b: N, grid: ℝ[m,3]): ℝ[nspec,I,O,2]:
+    I, O, m = size(x)
+    nspec: N = 0
+    for l:N(b):
+        nspec += (2*l+1)*(2*l+1)
+    x = view(x, I*O, m)
+    F = setup_so3_ft(b, grid)
+    y = einsum("ia,afc->fic", x, F)
+    return view(y, nspec, I, O, 2)
+
+
+
+#grid: ℝ[5, 3] = [
+#    [0.1, 0.2, 0.3],
+#    [0.3, 0.4, 0.5],
+#    [0.5, 0.6, 0.7],
+#    [0.7, 0.8, 0.9],
+#    [0.9, 1.0, 1.1]
+#]
+
+#F = setup_so3_ft(2, grid)
+#print(size(F))
+#print(F)
+
+
+
+
+#grid: ℝ[5, 3] = [
+#    [0.1, 0.2, 0.3],
+#    [0.3, 0.4, 0.5],
+#    [0.5, 0.6, 0.7],
+#    [0.7, 0.8, 0.9],
+#    [0.9, 1.0, 1.1]
+#]
+
+#x: ℝ[2, 5] = [
+#    [1.0, 2.0, 3.0, 4.0, 5.0],
+#    [0.5, 1.5, 2.5, 3.5, 4.5]
+#]
+
+#b: N = 2
+#y = so3_rft(x, b, grid)
+
+#print(size(y))
+#print(y)
+
+

@@ -1061,3 +1061,199 @@ def detach_grad(x):
     True
     """
     return x.detach().requires_grad_(True)
+
+
+
+def to_stack(x):
+    return torch.stack(x)
+
+
+def get_tensor_type(x):
+    return x.dtype
+
+
+
+def torch_real(x):
+    return torch.real(x)
+
+
+
+def unsqueeze(x, dim=None):
+    return torch.unsqueeze(x, dim)
+
+
+def einsum(equation, *operands):
+    return torch.einsum(equation, operands)
+
+def size(x):
+    return x.size()
+
+
+def view(x, *shape):
+    shape = tuple([int(i) for i in shape])
+    return x.view(shape)
+
+def view_as_complex(x):
+    return torch.view_as_complex(x)
+
+def view_as_real(x):
+    return torch.view_as_real(x)
+
+def ones(*shape):
+    return torch.ones(shape)
+
+def get_shape(x):
+    return x.shape
+
+
+def to_complex(x):
+    return x.to(torch.complex64)
+
+def resolve_conj(x):
+    return x.resolve_conj()
+
+def permute(x, *shape):
+    return x.permute(shape)
+
+def transpose(x, dim0, dim1):
+    return torch.transpose(x, dim0, dim1).contiguous()
+
+
+
+
+def create_spherical_mnist(train_test_split, total_dataset_size):
+    import torch
+    from torchvision import datasets, transforms
+    import math
+    import numpy as np
+
+
+    def sample_within_bounds(signal, x, y, bounds):
+        ''' '''
+        xmin, xmax, ymin, ymax = bounds
+
+        idxs = (xmin <= x) & (x < xmax) & (ymin <= y) & (y < ymax)
+
+        if len(signal.shape) > 2:
+            sample = np.zeros((signal.shape[0], x.shape[0], x.shape[1]))
+            sample[:, idxs] = signal[:, x[idxs], y[idxs]]
+        else:
+            sample = np.zeros((x.shape[0], x.shape[1]))
+            sample[idxs] = signal[x[idxs], y[idxs]]
+        return sample
+
+    def get_projection_grid(b):
+        beta = torch.arange(2 * b, dtype=torch.float32) * math.pi / (2.0 * b)
+        alpha = torch.arange(2 * b, dtype=torch.float32) * math.pi / b
+
+        beta, alpha = torch.meshgrid(beta, alpha, indexing="ij")
+
+        x = torch.sin(beta) * torch.cos(alpha)
+        y = torch.sin(beta) * torch.sin(alpha)
+        z = torch.cos(beta)
+
+        return x, y, z
+
+    def project_sphere_on_xy_plane(grid, projection_origin):
+        sx, sy, sz = projection_origin
+        x, y, z = grid
+        z = z + 1
+
+        t = -z / (z - sz)
+        qx = t * (x - sx) + x
+        qy = t * (y - sy) + y
+
+        xmin = 0.5 * (-1 - sx) - 1
+        ymin = 0.5 * (-1 - sy) - 1
+
+        rx = (qx - xmin) / (2 * abs(xmin))
+        ry = (qy - ymin) / (2 * abs(ymin))
+
+        return rx, ry
+
+    def sample_bilinear(signal, rx, ry):
+        signal_dim_x = signal.shape[1]
+        signal_dim_y = signal.shape[2]
+
+        rx = rx * signal_dim_x
+        ry = ry * signal_dim_y
+
+        ix = rx.to(torch.long)
+        iy = ry.to(torch.long)
+
+        ix1 = ix + 1
+        iy1 = iy + 1
+
+        bounds = (0, signal_dim_x, 0, signal_dim_y)
+
+        signal_00 = sample_within_bounds(signal, ix, iy, bounds)
+        signal_10 = sample_within_bounds(signal, ix1, iy, bounds)
+        signal_01 = sample_within_bounds(signal, ix, iy1, bounds)
+        signal_11 = sample_within_bounds(signal, ix1, iy1, bounds)
+
+        fx1 = (ix1 - rx) * signal_00 + (rx - ix) * signal_10
+        fx2 = (ix1 - rx) * signal_01 + (rx - ix) * signal_11
+
+        return (iy1 - ry) * fx1 + (ry - iy) * fx2
+
+    def project_2d_on_sphere(signal, grid, projection_origin=None):
+        if projection_origin is None:
+            projection_origin = (0, 0, 2 + 1e-3)
+
+        rx, ry = project_sphere_on_xy_plane(grid, projection_origin)
+        sample = sample_bilinear(signal, rx, ry)
+
+        sample = sample * (grid[2] <= 1).to(sample.dtype)
+
+        sample_min = sample.amin(dim=(1, 2), keepdim=True)
+        sample_max = sample.amax(dim=(1, 2), keepdim=True)
+
+        sample = (sample - sample_min) / (sample_max - sample_min)
+        sample = sample * 255
+
+        return sample.to(torch.uint8)
+
+
+    transform = transforms.ToTensor()
+
+    mnist = datasets.MNIST(
+        root="./data",
+        train=True,
+        download=True,
+        transform=transform
+    )
+
+    # change this to 30 to get 60x60 (2b, 2b)
+    grid = get_projection_grid(14)
+
+    X = []
+    y = []
+
+    for i in range(total_dataset_size):
+        image, label = mnist[i]
+
+        # [1, 28, 28] -> [28, 28]
+        image = image.squeeze(0)
+
+        # Project onto sphere: [60, 60]
+        image = project_2d_on_sphere(image.unsqueeze(0), grid)
+
+        # [1, 60, 60] -> [1, 60, 60]
+        image = image.squeeze(0).unsqueeze(0)
+
+        X.append(image)
+        y.append(label)
+
+    X = torch.stack(X)
+    y = torch.tensor(y)
+
+    # Split index
+    split_index = int(
+        (train_test_split / 100.0) * total_dataset_size
+    )
+
+    train_data = [X[:split_index], y[:split_index]]
+    test_data = [X[split_index:], y[split_index:]]
+
+    return [train_data, test_data]
+
