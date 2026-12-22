@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vectorised Differentiable Lattice</title>
+<script>
+MathJax = {
+  tex: { inlineMath: [['\\(', '\\)']], displayMath: [['$$', '$$']] },
+  options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre'] }
+};
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.min.js" id="MathJax-script" async></script>
+<style>
+:root{
+  --bg:#fbfaf8; --fg:#1c1b19; --muted:#5f5b54; --rule:#e2ded7;
+  --card:#ffffff; --accent:#8a5a2b; --code-bg:#f4f1ec; --ok:#2f6b3f; --bad:#9c3b2e;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#16151a; --fg:#eceae6; --muted:#a5a09a; --rule:#2e2c33;
+    --card:#1d1c22; --accent:#d8a26a; --code-bg:#24232a; --ok:#86c79a; --bad:#e08b7a;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#16151a; --fg:#eceae6; --muted:#a5a09a; --rule:#2e2c33;
+  --card:#1d1c22; --accent:#d8a26a; --code-bg:#24232a; --ok:#86c79a; --bad:#e08b7a;
+}
+*{box-sizing:border-box}
+body{margin:0; background:var(--bg); color:var(--fg);
+  font:16px/1.65 ui-serif, Georgia, "Times New Roman", serif; -webkit-font-smoothing:antialiased}
+.wrap{max-width:62rem; margin:0 auto; padding:3.5rem 16px 6rem}
+header{border-bottom:1px solid var(--rule); padding-bottom:1.5rem; margin-bottom:2.5rem}
+h1{font-size:clamp(1.8rem,4vw,2.6rem); line-height:1.15; margin:0 0 .4rem; letter-spacing:-.01em}
+.sub{color:var(--muted); font-size:1.02rem; margin:0}
+h2{font-size:1.35rem; margin:3rem 0 .9rem; padding-top:1.4rem; border-top:1px solid var(--rule)}
+h2:first-of-type{border-top:0; padding-top:0}
+h3{font-size:1.05rem; margin:1.8rem 0 .5rem; color:var(--accent)}
+p{margin:.8rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.88em}
+code{background:var(--code-bg); padding:.12em .36em; border-radius:4px}
+pre{background:var(--code-bg); padding:1rem 1.1rem; border-radius:8px; overflow-x:auto;
+  border:1px solid var(--rule); line-height:1.5}
+pre code{background:none; padding:0}
+table{border-collapse:collapse; width:100%; margin:1.1rem 0; font-size:.93rem}
+th,td{text-align:left; padding:.55rem .7rem; border-bottom:1px solid var(--rule); vertical-align:top}
+th{font-weight:600; color:var(--muted); font-size:.82rem; text-transform:uppercase; letter-spacing:.04em}
+.card{background:var(--card); border:1px solid var(--rule); border-left:3px solid var(--accent);
+  padding:1rem 1.2rem; border-radius:6px; margin:1.4rem 0}
+.card.ok{border-left-color:var(--ok)}
+.card.bad{border-left-color:var(--bad)}
+.card p:first-child{margin-top:0}
+.card p:last-child{margin-bottom:0}
+.lbl{font:600 .72rem/1 ui-sans-serif,system-ui,sans-serif; letter-spacing:.07em;
+  text-transform:uppercase; color:var(--muted); display:block; margin-bottom:.5rem}
+.mjx-container{overflow-x:auto; overflow-y:hidden; max-width:100%}
+ul,ol{padding-left:1.4rem} li{margin:.35rem 0}
+.small{font-size:.82rem; color:var(--muted)}
+.num{font-variant-numeric:tabular-nums}
+.fig{margin:1.6rem 0}
+.fig svg{max-width:100%; height:auto; display:block; margin:0 auto}
+.cap{color:var(--muted); font-size:.88rem; margin-top:.6rem; text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Vectorised, differentiable lattice</h1>
+  <p class="sub">What <code>lattice_v2.phyk</code> changes and why. The lattice mathematics
+  itself — stacking, shells, columns, availability — is unchanged from
+  <a href="lattice.html">lattice.html</a>; this page covers only the restructuring.</p>
+</header>
+
+<h2>1. Two goals</h2>
+
+<p>v1 is correct and verified, but written in scalar loops and differentiable in name only.
+v2 addresses exactly those two things.</p>
+
+<table>
+<tr><th>Goal</th><th>Mechanism</th><th>Result</th></tr>
+<tr><td>Speed</td><td>one tensor op per row instead of an \(O(N^2)\) scalar pair scan</td><td><strong>~15× faster</strong>, measured</td></tr>
+<tr><td>Differentiability</td><td>hard topology, smooth weights; every target a function parameter</td><td>correct forces, \(\sum \mathbf F = 0\) to 4e-9</td></tr>
+</table>
+
+<p>Both implementations stay in the tree and are checked against the same gates:
+<code>verify_lattice.py</code> takes <code>v1</code> / <code>v2</code> and runs 85 checks.</p>
+
+<h2>2. Vectorising without broadcasting</h2>
+
+<p>Physika has elementwise arithmetic, slicing and <code>@</code>, but <em>no</em> broadcasting,
+no matrix-vector <code>@</code>, no axis-wise reduction and no <code>where</code>. Each gap has an
+exact substitute, and the four together are enough to vectorise everything that matters.</p>
+
+<table>
+<tr><th>Missing</th><th>Substitute</th><th>Why it works</th></tr>
+<tr><td>broadcast <code>ℝ[n,3] − ℝ[3]</code></td><td><code>tile_row(v, n)</code> = <code>for j → v</code></td><td>stacking a tensor <em>n</em> times is one <code>torch.stack</code></td></tr>
+<tr><td>matrix-vector <code>A @ v</code></td><td><code>A @ col_of(v)</code> then <code>r[:, 0]</code></td><td>only rank-2 <code>@</code> is accepted</td></tr>
+<tr><td>axis-wise sum</td><td><code>(M*M) @ ones_col(3)</code></td><td>a matmul against ones <em>is</em> a row reduction</td></tr>
+<tr><td><code>where</code> / elementwise test</td><td><code>step_pos(x) = (|x|+x)/(2|x|)</code></td><td>exactly 1 for \(x>0\), exactly 0 for \(x<0\)</td></tr>
+</table>
+
+<p>So one row of the distance matrix is computed with no Python loop over \(j\) at all:</p>
+
+<pre><code>T = tile_row(pos[p], n)        # ℝ[n,3]  the site, repeated
+D = abs(pos - T)               # ℝ[n,3]  |Δr| to every site
+W = (Lm - abs(2*D - Lm)) * 0.5 # ℝ[n,3]  minimum image, per axis
+M = Pm*W + (1-Pm)*D            # ℝ[n,3]  mask the non-periodic axis
+sq = (M*M) @ ones_col(3)       # ℝ[n,1]  squared distances
+</code></pre>
+
+<p>The minimum-image step is the identity derived for v2: for \(\delta = |\Delta r_k|\in[0,L]\),</p>
+
+$$\delta_{\min} \;=\; \tfrac{1}{2}\big(L - |2\delta - L|\big)$$
+
+<p>which is exact, elementwise, needs no <code>round</code>, and is <em>not</em> singular at
+\(\delta = L/2\) — it returns \(L/2\) there, which is the correct answer, since a half-box
+displacement is its own minimum image. v1's two-<code>if</code> fractional wrap cannot vectorise;
+this can.</p>
+
+<h2>3. Cutoffs in the middle of the gap</h2>
+
+<p>Measured shell distances are \(2.3513,\; 3.8396,\; 4.5023\,\text{Å}\). Any cutoff inside a gap
+selects the same edge set, and the reference's \(2.352\) clears the nearest-neighbour shell by
+only <span class="num">0.0007 Å</span> — fine for a Python <code>&lt;</code>, uncomfortably tight
+for an arithmetic threshold. v2 uses the midpoints:</p>
+
+<table>
+<tr><th>Shell</th><th>v2</th><th>Margin</th><th>Reference</th><th>Edges selected</th></tr>
+<tr><td>NN</td><td><strong>3.095</strong></td><td>±0.74</td><td>2.352 (+0.0007)</td><td class="num">144 — identical</td></tr>
+<tr><td>NN ∪ 2NN</td><td><strong>4.171</strong></td><td>±0.33</td><td>3.85 (+0.0104)</td><td class="num">540 — identical</td></tr>
+</table>
+
+<p>Identical to ASE's own counts at the reference cutoffs, which is what the edge-set gate
+asserts — so this is a numerical-robustness change with no effect on the physics.</p>
+
+<h2>4. Differentiability: hard topology, smooth weights</h2>
+
+<p>The design decision is that the <em>edge set</em> stays combinatorial. A derivative with
+respect to "which pairs are neighbours" is not a physical quantity, and taking the cutoff
+mid-gap makes the set stable under the displacements of interest. Everything built <em>on</em>
+the edge set is smooth. This is what the repo's own force fields do: MACE keeps a hard
+<code>if distance &lt; cutoff</code>, while the Behler–Parrinello cutoff supplies smooth weights.</p>
+
+$$f_c(r) = \tfrac12\big[\cos(\pi r / r_c) + 1\big], \qquad r < r_c$$
+
+<p>so a neighbour crossing the cutoff sphere makes the energy neither jump nor kink. Weighted
+adjacency is then \(W_{pj} = A_{pj}\, f_c(d_{pj})\): the hard \(A\) gates <em>which</em> pairs
+contribute, \(f_c\) sets <em>how much</em>, and gradients flow through \(f_c\) to the positions.</p>
+
+<div class="card bad">
+<span class="lbl">Why v1 was differentiable in name only</span>
+<p>v1's exact indicators are built from \(|t|\) and evaluated <em>at integers</em> — precisely
+where those kink:</p>
+<table style="margin:.6rem 0">
+<tr><th>call</th><th>value</th><th><code>grad</code></th></tr>
+<tr><td><code>eqi(1.0, 1.0)</code></td><td>1.0 ✓</td><td><strong>0.0</strong></td></tr>
+<tr><td><code>eqi(1.0, 2.0)</code></td><td>0.0 ✓</td><td><strong>0.5</strong> ← spurious</td></tr>
+</table>
+<p>Zero gradient where signal is wanted, and a meaningless half-unit one unit away. They are kept
+in v2 for the hard topology and the exact reference path, and never used where a gradient flows.</p>
+</div>
+
+<p>Occupancy becomes differentiable the standard way — a row-wise softmax at temperature
+\(\tau\):</p>
+
+$$Y_{ps} = \frac{e^{\ell_{ps}/\tau}}{\sum_{s'} e^{\ell_{ps'}/\tau}}$$
+
+<p>Measured: \(\tau=1.0\) gives <code class="num">[0.126, 0.761, 0.114]</code>, while \(\tau=0.1\)
+gives <code class="num">[1.5e-8, 1.0, 5.6e-9]</code>. So <strong>\(\tau\to0\) recovers the exact
+one-hot</strong>: the exact path is a limit of the differentiable one, not a separate
+implementation, and the 85 existing gates therefore act as the exactness check on the
+differentiable code.</p>
+
+<div class="card">
+<span class="lbl">Two species sets, which must not be conflated</span>
+<p>Reading species weights off \(Y\) makes it tempting to keep one "terminating" mask. There are
+two, and they differ by exactly the vacancy:</p>
+<p>$$\mathcal{T}_0 = \{\text{H}, \text{Cl}\} \qquad
+     \mathcal{T} = \mathcal{T}_0 \cup \{\text{X}\} = \{\text{H}, \text{X}, \text{Cl}\}$$</p>
+<p>\(\mathcal{T}\) answers "is this not a real host atom?" — X belongs there so a bonding check
+can use a single set. \(\mathcal{T}_0\) answers "is this site occupied by a passivant?", and
+using \(\mathcal{T}\) for that question <strong>silently counts vacancies as passivants</strong>.
+The reference keeps both: <code>TERMINATING_ATOMS</code> is \(\mathcal{T}\), while nine separate
+call sites spell out the literal <code>{"H", "Cl"}</code>.</p>
+<p>v2 provides <code>term_weight</code> and <code>term0_weight</code> for the two, and the filled
+branch of <code>site_available</code> tests \(\mathcal{T}_0\) through the mask rather than through
+a <code>occ &gt; 3.5</code> comparison on the integer code — so it states the set membership it
+means, survives a change of species codes, and has a soft counterpart when occupancy is relaxed.
+Verified over one site of each species: \(\mathcal{T} =\) <code class="num">[1,0,0,0,1,1]</code>,
+\(\mathcal{T}_0 =\) <code class="num">[0,0,0,0,1,1]</code>, difference exactly X.</p>
+</div>
+
+<div class="card ok">
+<span class="lbl">Verified forces</span>
+<p>For \(E = \sum_{pj} W_{pj}\) at the ideal lattice, <code>grad(wsum(pos), pos)</code> gives</p>
+<p class="num">Σ F = 1.38 × 10<sup>−7</sup> &nbsp;against&nbsp; Σ |F| = 34.29</p>
+<p>a net force of \(4\times10^{-9}\) relative — <strong>translation invariance holds to float32
+precision</strong>, which is the real test that these are forces and not noise. The gradient with
+respect to species logits is likewise nonzero and sums to zero across each row, as a softmax
+jacobian must.</p>
+</div>
+
+<h2>5. Three bugs worth remembering</h2>
+
+<p>All three produced <em>plausible</em> output, which is what made them worth recording.</p>
+
+<h3>Catastrophic cancellation in the "huge period" trick</h3>
+<p>Masking a non-periodic axis by giving it \(L = 10^6\) is algebraically correct — the formula
+collapses to \(\delta\). In float32 it is not: \(\varepsilon \approx 0.0625\) at that magnitude, so
+\(10^6 - |2\delta - 10^6|\) lost ~0.03 and <em>every</em> distance with a \(\Delta z\) component came
+out wrong by ~0.008 Å, while in-plane distances stayed exact. The tell was that
+\(3.8396\) and \(5.43\) were right and \(2.3513\) read \(2.3433\). Fix: mask with the
+<code>pbc</code> vector, \(M_k = p_k W_k + (1-p_k)\,\delta_k\).</p>
+
+<h3>Left-associativity defeating exact cancellation</h3>
+<p><code>(abs(rc - d) + rc - d) / (2*abs(rc - d))</code> parses as
+<code>(abs(x) + rc) - d</code>, not <code>abs(x) + x</code>. Mathematically the same; in floating
+point the rounding no longer cancels, and the "indicator" returned
+<span class="num">1.0000004</span> and <span class="num">0.9999999</span> instead of exactly 1.
+The adjacency then had fractional entries, coordination numbers came out as
+<code>{9, 10, 11, 12, 15, 16}</code>, and <code>array_equal</code> failed while the integer
+difference still rounded to zero. Fix: bind the argument to one local inside
+<code>step_pos</code>, so numerator and denominator are both exactly \(2x\).</p>
+
+<h3><code>sqrt(0)</code> on the diagonal destroying every force</h3>
+<p>The self-pair has \(d_{pp}=0\), and \(\frac{d}{dx}\sqrt{x}\to\infty\) at \(0\). Masking the
+diagonal <em>after</em> the square root does not help: backward multiplies \(\infty\) by the zero
+mask and yields <strong>NaN</strong>. Forward values were perfect while every force was NaN. Fix:
+push the self pair out of range <em>before</em> the root,
+<code>sqrt(s[j] + 1e8 * eqi(j, p))</code>, which keeps the derivative finite and makes the
+explicit diagonal zeroing unnecessary.</p>
+
+<h2>6. The class</h2>
+
+<p>The lattice is an object so that queries stop carrying seven positional arguments:
+<code>site_available(pos, occ, A1, A2, ns, sli, depth)</code> becomes
+<code>lat.available(occ, Y, depth)</code>.</p>
+
+<pre><code>class Graph:              class Lattice:
+    A1 : ℝ[n, n]             pos : ℝ[n, 3]
+    A2 : ℝ[n, n]             H   : ℝ[3, 3]
+    ns : ℝ                   g   : Graph
+                             sli : ℝ
+</code></pre>
+
+<p><code>Graph</code> owns the two adjacencies and the queries that depend on nothing else —
+<code>coordination_nn</code>, <code>coordination_all</code>, <code>count_nn</code>,
+<code>count_shell</code>. Its methods take a <em>weight vector</em> rather than an occupancy,
+which keeps the layer purely about adjacency; turning occupancy into a weight is
+<code>spec_weight</code>'s job. <code>Lattice</code> holds a <code>Graph</code> as a nested
+field and delegates.</p>
+
+<div class="card">
+<span class="lbl">Why Graph inlines its reshape</span>
+<p>An import brings in <strong>only the named symbol's AST node</strong>. Measured: a method
+calling another method on <code>this</code> works (21.0 ✓), a method calling a method on a
+nested class field works (10.0 ✓), but a method calling a <em>free function</em> gives
+<code>NameError</code> at runtime with the type checker still clean. There is no wildcard
+import — <code>from mod import *</code> is a syntax error.</p>
+<p>So methods travel with their class and free functions do not. <code>Graph</code>'s methods
+therefore inline the ones-column and the <code>[:, 0]</code> slice instead of calling
+<code>row_sums</code> / <code>matvec</code>, which is what makes
+<code>from lattice_v2 import Graph</code> work with nothing else. The cost is a few lines
+shared with those helpers; the benefit is that the adjacency layer has no import tail. A
+standing gate imports <code>Graph</code> alone, because a method that reached for a free
+helper would fail only at runtime.</p>
+</div>
+
+<div class="card">
+<span class="lbl">Declared fields, not constructor parameters</span>
+<p>Physika has two class forms and they are not interchangeable. The constructor-parameter form
+<code>class C(pos: ℝ[n,3])</code> lowers every ℝ to an <code>nn.Parameter</code>: the geometry and
+the adjacency would become learnable, would enter <code>learnable_params</code>, and would
+<strong>share storage with the globals they were built from</strong> — so two lattices built from
+one array alias each other, and an in-place update writes through to both.</p>
+<p>The declared-field form used here has no <code>learnable_params</code> at all. That costs
+nothing, because gradients are taken against <em>function parameters</em>
+(<code>grad(f(pos), pos)</code>), which is both the route that works and the one that lets the
+call site choose its target — <code>grad(f(pos, H, ℓ), pos)</code> or <code>…, H)</code> or
+<code>…, ℓ)</code>, from a single definition.</p>
+<p>Two mechanical constraints: a <code>this.</code> field <strong>cannot be sliced</strong>
+(<code>this.pos[:, 2]</code> is a <code>SyntaxError</code> at the colon), so every method binds its
+fields to locals first; and a class body admits no blank lines or indented comments.</p>
+</div>
+
+<h2>7. Measured</h2>
+
+<p>Adjacency build, full shell, excluding interpreter startup:</p>
+
+<table>
+<tr><th>N</th><th>v1 scalar</th><th>v2 vector</th><th>speedup</th></tr>
+<tr><td class="num">45</td><td class="num">0.8 s</td><td class="num">0.1 s</td><td class="num">14.3×</td></tr>
+<tr><td class="num">72</td><td class="num">2.1 s</td><td class="num">0.2 s</td><td class="num">11.1×</td></tr>
+<tr><td class="num">128</td><td class="num">6.5 s</td><td class="num">0.4 s</td><td class="num">15.7×</td></tr>
+<tr><td class="num">200</td><td class="num">16.1 s</td><td class="num">0.9 s</td><td class="num">17.4×</td></tr>
+<tr><td class="num">300</td><td class="num">36.2 s</td><td class="num">2.3 s</td><td class="num">15.9×</td></tr>
+</table>
+
+<p>The work is still \(O(N^2)\) in arithmetic — that is inherent to a dense pair scan — but the
+<em>Python</em> cost drops from \(O(N^2)\) interpreted steps to \(O(N)\) tensor calls, which is
+where the constant factor goes. The structure in
+<a href="lattice.html">lattice.html §3</a> would give a genuinely \(O(16N)\) analytic
+construction if the dense form is ever the limit.</p>
+
+<p class="small" style="margin-top:2.5rem">
+Implementation: <code>lattice_v2.phyk</code> ·
+v1: <code>lattice.phyk</code>, <a href="lattice.html">lattice.html</a> ·
+Gates: <code>verify_lattice.py [v1|v2]</code>
+</p>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,197 @@
+# Lattice kinetic Monte Carlo: the BKL engine and the Score Function gradient estimator.
+# Physika port of LatticeKMC.bkl_algorithm from epitaxy_suite/lkmc.py, with gradients after
+# Burger et al., "Gradient estimators for parameter inference in discrete stochastic kinetic
+# models", arXiv:2604.02121v2.
+#
+# This round the rates are constant: the engine takes a rate vector and knows nothing about
+# what the processes do. Real processes arrive with sub-goals 5-10.
+#
+# Why an estimator at all. The selected process index is built from abs-based indicators, whose
+# derivative is exactly zero, so grad(sel, k) is identically 0 and pathwise autograd through a
+# trajectory returns nothing. The discreteness is real, not an artefact: a kMC trajectory is a
+# sequence of categorical draws. The Score Function estimator sidesteps it by differentiating
+# the log-probability of the path rather than the path itself.
+#
+# That same zero-gradient property is what makes this implementable without a `detach`, which
+# Physika does not have. An observable computed from the trajectory carries no gradient of its
+# own, so in the surrogate below the product rule leaves exactly the wanted term.
+#
+# Parameters shared across this file, not repeated per function:
+#   k:     ℝ[m] rate of each process, the differentiable parameter
+#   n:     process count, as ℝ
+#   ktot:  total rate, the SSA total propensity a_tot
+#   cum:   cumulative rates, so cum[m-1] = ktot
+#   u1:    uniform on (0,1) selecting the process
+#   dt:    the sampled waiting time, passed in rather than computed (see logp_time)
+#   sel:   index of the selected process
+#   ns:    steps per trajectory
+#   nr:    number of trajectories
+#
+# Counts are ℝ rather than ℕ, since `for a: ℕ(n)` accepts an ℝ bound while a ℕ parameter needs
+# a declared ℕ variable.
+
+# Step [t >= 0], exact for integer t, with exactly zero gradient.
+#
+#   t: value tested against zero
+def hstep(t: ℝ): ℝ:
+    return (abs(t + 1.0) - abs(t) + 1.0) * 0.5
+
+# Step [x > 0], exact 0 or 1 for any x != 0, with exactly zero gradient. Bind the argument to
+# one local when calling: an inline `abs(rc - d) + rc - d` parses as `(abs(x) + rc) - d` and
+# loses the cancellation.
+#
+#   x: value tested against zero
+def step_pos(x: ℝ): ℝ:
+    return (abs(x) + x) / (2.0 * abs(x))
+
+# Inclusive cumulative sum. Physika has no cumsum, so this contracts against the lower
+# triangle: cum[a] = sum over b <= a. Quadratic, which is irrelevant at kMC process counts.
+#
+#   a: output position
+#   b: summed position
+def cumsum(v: ℝ[q], n: ℝ): ℝ[q]:
+    return for a: ℕ(n) → sum(for b: ℕ(n) → v[b] * hstep(a - b))
+
+# Index of the first entry of cum that reaches x, i.e. #{b : cum[b] < x}. This is exactly
+# np.searchsorted(cum, x, side="left"), written as a counting function because Physika has no
+# searchsorted. Zero gradient, as the selection must have.
+#
+#   x: the point being located, u1 * ktot in BKL
+def bkl_index(cum: ℝ[q], x: ℝ, n: ℝ): ℝ:
+    return sum(for b: ℕ(n) → step_pos(x - cum[b]))
+
+# The BKL process selection: draw a process with probability k_i / ktot by inverse transform
+# sampling. Mirrors `idx = np.searchsorted(np.cumsum(kp), p1 * kt)`.
+def bkl_select(k: ℝ[q], n: ℝ, u1: ℝ): ℝ:
+    cum: ℝ[q] = cumsum(k, n)
+    ktot: ℝ = sum(k)
+    x: ℝ = u1 * ktot
+    return bkl_index(cum, x, n)
+
+# One-hot of the selected process, for applying state updates as matrix operations.
+def bkl_onehot(k: ℝ[q], n: ℝ, u1: ℝ): ℝ[q]:
+    sel: ℝ = bkl_select(k, n, u1)
+    return for b: ℕ(n) → hstep(b - sel) * hstep(sel - b)
+
+# The BKL waiting time, exponential with rate ktot. Mirrors `t - np.log(p2)/kt`.
+#
+#   u2: uniform on (0,1) setting the waiting time
+def bkl_dt(ktot: ℝ, u2: ℝ): ℝ:
+    return 0.0 - log(u2) / ktot
+
+# Log-probability of having selected this process: log p(I) = log k_sel - log ktot. The
+# "molecule score" of the reference, Eq. 5. Differentiable in k; the index is not.
+def logp_select(k: ℝ[q], n: ℝ, sel: ℝ): ℝ:
+    ksel: ℝ = k[sel]
+    ktot: ℝ = sum(k)
+    return log(ksel) - log(ktot)
+
+# Log-density of the sampled waiting time: log p(dt) = log ktot - ktot * dt, giving the
+# reference's time score (1/ktot - dt) * grad ktot.
+#
+# dt is an input, not computed from ktot here. The paper differentiates log p(dt | N) holding
+# the *sampled* dt fixed, so dt must not carry its own gradient; with no `detach` in the
+# language, passing it in is what makes this correct rather than merely convenient.
+def logp_time(ktot: ℝ, dt: ℝ): ℝ:
+    return log(ktot) - ktot * dt
+
+# Score of one kMC step: the molecule score plus the time score.
+#
+# use_time toggles the waiting-time contribution, the paper's "with TC" / "without TC". Drop it
+# only for steady-state observables, where the sampled times do not enter; for an observable at
+# a fixed physical time, omitting it biases the gradient.
+#
+#   use_time: 1.0 to include the time score, 0.0 to drop it
+def score_step(k: ℝ[q], n: ℝ, sel: ℝ, dt: ℝ, use_time: ℝ): ℝ:
+    ktot: ℝ = sum(k)
+    ms: ℝ = logp_select(k, n, sel)
+    ts: ℝ = logp_time(ktot, dt)
+    return ms + use_time * ts
+
+# The selected process at every step of one trajectory. Constant rates, so cum and ktot are
+# computed once; the trajectory is still a genuine sequence of categorical draws.
+#
+#   u1s: ℝ[ns] the selection uniforms, one per step
+#   a:   step index
+def traj_select(k: ℝ[q], n: ℝ, u1s: ℝ[p], ns: ℝ): ℝ[p]:
+    cum: ℝ[q] = cumsum(k, n)
+    ktot: ℝ = sum(k)
+    return for a: ℕ(ns) → bkl_index(cum, u1s[a] * ktot, n)
+
+# How often each process fired, from selections already drawn. Zero gradient, since it is
+# built from selections.
+#
+#   sels: ℝ[ns] the selected process at each step
+def counts_from(sels: ℝ[p], n: ℝ, ns: ℝ): ℝ[q]:
+    return for b: ℕ(n) → sum(for a: ℕ(ns) → hstep(b - sels[a]) * hstep(sels[a] - b))
+
+# How often each process fired over one trajectory.
+def traj_counts(k: ℝ[q], n: ℝ, u1s: ℝ[p], ns: ℝ): ℝ[q]:
+    sels: ℝ[p] = traj_select(k, n, u1s, ns)
+    return counts_from(sels, n, ns)
+
+# Accumulated score of a trajectory already drawn: grad log p(path) is the sum over steps of
+# the step scores. This is the quantity the Score Function estimator differentiates.
+#
+#   dts: ℝ[ns] the sampled waiting times, one per step
+def score_from(k: ℝ[q], n: ℝ, sels: ℝ[p], dts: ℝ[p], ns: ℝ, use_time: ℝ): ℝ:
+    return sum(for a: ℕ(ns) → score_step(k, n, sels[a], dts[a], use_time))
+
+# Accumulated score of one trajectory.
+def traj_score(k: ℝ[q], n: ℝ, u1s: ℝ[p], dts: ℝ[p], ns: ℝ, use_time: ℝ): ℝ:
+    sels: ℝ[p] = traj_select(k, n, u1s, ns)
+    return score_from(k, n, sels, dts, ns, use_time)
+
+# The observable of a trajectory already drawn: a weighted count of processes plus a multiple
+# of the elapsed time. General enough for the cases with closed-form means under constant
+# rates, f = sum_i c_i N_i and f = t, which is what the gate checks against.
+#
+#   c:  ℝ[m] weight on each process count
+#   ct: weight on the elapsed time
+def observable_from(sels: ℝ[p], dts: ℝ[p], n: ℝ, ns: ℝ, c: ℝ[q], ct: ℝ): ℝ:
+    cnt: ℝ[q] = counts_from(sels, n, ns)
+    wc: ℝ = sum(for b: ℕ(n) → c[b] * cnt[b])
+    el: ℝ = sum(for a: ℕ(ns) → dts[a])
+    return wc + ct * el
+
+# The observable of one trajectory.
+def traj_observable(k: ℝ[q], n: ℝ, u1s: ℝ[p], dts: ℝ[p], ns: ℝ, c: ℝ[q], ct: ℝ): ℝ:
+    sels: ℝ[p] = traj_select(k, n, u1s, ns)
+    return observable_from(sels, dts, n, ns, c, ct)
+
+# The REINFORCE surrogate, whose gradient in k is the Score Function estimate:
+#
+#     G_SF = < (f - b) grad log p(path) >  =  grad < (f - b) S >
+#
+# averaged over nr trajectories. Taking the gradient of this one scalar gives the whole
+# estimate in a single backward pass, instead of one per trajectory.
+#
+# The identity needs (f - b) held constant. Here that is free rather than assumed: f is built
+# from selections and from the supplied waiting times, both of which carry exactly zero
+# gradient, so the product rule term S * grad(f - b) vanishes identically.
+#
+#   U1: ℝ[nr, ns] selection uniforms per trajectory
+#   DT: ℝ[nr, ns] sampled waiting times per trajectory
+#   b:  the baseline, subtracted to reduce variance without biasing the estimate
+#   r:  trajectory index
+def sf_surrogate(k: ℝ[q], n: ℝ, U1: ℝ[v, p], DT: ℝ[v, p], ns: ℝ, nr: ℝ, c: ℝ[q], ct: ℝ, b: ℝ, use_time: ℝ): ℝ:
+    cum: ℝ[q] = cumsum(k, n)
+    ktot: ℝ = sum(k)
+    acc: ℝ = 0.0
+    for r: ℕ(nr):
+        sels: ℝ[p] = for a: ℕ(ns) → bkl_index(cum, U1[r][a] * ktot, n)
+        f: ℝ = observable_from(sels, DT[r], n, ns, c, ct)
+        s: ℝ = score_from(k, n, sels, DT[r], ns, use_time)
+        acc = acc + (f - b) * s
+    return acc / nr
+
+# Mean observable over the trajectories, the loss the estimator provides a gradient for, and
+# the natural baseline to pass back in as b.
+def mean_observable(k: ℝ[q], n: ℝ, U1: ℝ[v, p], DT: ℝ[v, p], ns: ℝ, nr: ℝ, c: ℝ[q], ct: ℝ): ℝ:
+    cum: ℝ[q] = cumsum(k, n)
+    ktot: ℝ = sum(k)
+    acc: ℝ = 0.0
+    for r: ℕ(nr):
+        sels: ℝ[p] = for a: ℕ(ns) → bkl_index(cum, U1[r][a] * ktot, n)
+        acc = acc + observable_from(sels, DT[r], n, ns, c, ct)
+    return acc / nr

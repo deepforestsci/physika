@@ -1,0 +1,227 @@
+# Ab initio molecular dynamics: isothermal integrator with Nosé-Hoover chains.
+#
+# Notation and equation numbers follow Shinohara, "Conserved quantities and ensemble measure
+# for Martyna-Tobias-Klein barostats with restricted cell degrees of freedom",
+# arXiv:2603.24061v1, Appendix A — the implementation note that ASE's
+# ase.md.nose_hoover_chain docstring points at. That module is what
+# surface_chemistry_suite/ray_pipeline/ray_code/dcmat_aimd_utils.py runs.
+#
+# Underlying theory: Martyna, Klein & Tuckerman, J. Chem. Phys. 97, 2635 (1992); Tuckerman,
+# Statistical Mechanics (OUP 2010). Suzuki-Yoshida composition: Yoshida, Phys. Lett. A 150,
+# 262 (1990).
+#
+# Unlike the kMC of kmc.phyk, this integrator is built only from `exp`, `*` and `+`: it is
+# smooth in every input, so plain backpropagation through the trajectory gives exact
+# gradients and no estimator is needed. The discreteness in kMC was real; here there is none.
+#
+# Units are ASE internal: Å, amu, eV, and the ASE time unit where 1 fs = 0.09822694788464063.
+# Momenta are amu·Å per ASE time unit, as in ase.Atoms.get_momenta.
+#
+# INDEXING. The note indexes the chain j = 1..M; the code indexes j = 0..M-1. So the note's
+# η_1, p_η1, Q_1, G_1 are this file's η[0], pη[0], Q[0], G at j = 0, and its η_M is η[M-1].
+# Comments name the note's index; code uses the shifted one.
+#
+# Symbols, as in the note, shared across this file:
+#   r:     ℝ[N,3] positions r_i
+#   p:     ℝ[N,3] momenta p_i
+#   m:     ℝ[N] masses m_i in amu
+#   nat:   particle count N, as ℝ. `N` itself is the ASCII alias for ℕ and cannot be a name.
+#   Nf:    physical degrees of freedom N_f = dN. ASE couples to dN, with no constraint count.
+#   M:     chain length
+#   η:     ℝ[M] thermostat coordinates η_j
+#   pη:    ℝ[M] thermostat momenta p_ηj
+#   Q:     ℝ[M] thermostat masses Q_j
+#   kT:    k_B T in eV
+#   τ:     characteristic thermostat time scale
+#   δ:     one Suzuki-Yoshida sub-step; δ2 and δ4 are δ/2 and δ/4
+#
+# A differentiation target must be a top-level variable that is never reassigned. The MD loop
+# rebinds r, p, pη and η every step, so afterwards those names hold the final tensors and the
+# initial ones are gone. Keep r0/p0 as separate leaves and copy them in.
+#
+# Constants are inlined rather than kept as module globals: an import injects only the named
+# symbol, so a function reading a global raises NameError in the importing file. The values
+# are ase.units.kB = 8.617330337217213e-05 eV/K and the fourth-order Suzuki-Yoshida weights
+# x = 1/(2 - 2^(1/3)) = 1.3512071919596578 and -2^(1/3)/(2 - 2^(1/3)) = -1.7024143839193153.
+
+# Step [t >= 0], exact for integer t and with exactly zero gradient. Used only to select a
+# chain index, never on a path a gradient must flow along.
+def hstep(t: ℝ): ℝ:
+    return (abs(t + 1.0) - abs(t) + 1.0) * 0.5
+
+# Equality indicator [a = b], exact for integer a and b.
+def eqi(a: ℝ, b: ℝ): ℝ:
+    return hstep(a - b) * hstep(b - a)
+
+# Row-wise divide of an N-by-3 array by a per-particle scalar, i.e. p_i / m_i. Physika has no
+# broadcasting, so the division is written out.
+def div_rows(A: ℝ[z, 3], v: ℝ[z], nat: ℝ): ℝ[z, 3]:
+    return for i: ℕ(nat) → for a: ℕ(3) → A[i, a] / v[i]
+
+# Sum of p_i^2 / m_i, the quantity the first thermostat link couples to. It is twice the
+# kinetic energy, and equals N_f kT at equipartition.
+def twoK(p: ℝ[z, 3], m: ℝ[z], nat: ℝ): ℝ:
+    return sum(for i: ℕ(nat) → sum(for a: ℕ(3) → p[i, a] * p[i, a] / m[i]))
+
+# Kinetic part of the physical Hamiltonian H(r,p), Eq. (10).
+def kinetic(p: ℝ[z, 3], m: ℝ[z], nat: ℝ): ℝ:
+    return 0.5 * twoK(p, m, nat)
+
+# Instantaneous temperature, from N_f kT = sum_i p_i^2/m_i at equipartition. ASE's
+# NoseHooverChainNVT takes N_f = dN, so no centre-of-mass correction is applied here either.
+def temperature(p: ℝ[z, 3], m: ℝ[z], nat: ℝ, Nf: ℝ): ℝ:
+    return twoK(p, m, nat) / (Nf * 8.617330337217213e-05)
+
+# Thermostat masses, Eqs. (13a) and (13b): Q_1 = N_f kT τ², Q_j = kT τ² for j >= 2.
+def Q_chain(Nf: ℝ, kT: ℝ, τ: ℝ, M: ℝ): ℝ[c]:
+    return for j: ℕ(M) → kT * τ * τ * (1.0 + (Nf - 1.0) * eqi(j, 0.0))
+
+# One link of the second-order kernel S_2^NHC, Eq. (A11): the paired quarter-step scalings by
+# the next link with a half-step kick by the driving force G_j between them,
+#
+#     p_ηj <- ( p_ηj e^{-δ4 p_ηj+1 / Q_j+1} + δ2 G_j ) e^{-δ4 p_ηj+1 / Q_j+1},
+#
+# with the driving forces of Eqs. (12a) and (12b),
+#
+#     G_1 = sum_i p_i^2/m_i - N_f kT,    G_j = p_ηj-1^2 / Q_j-1 - kT   (j >= 2).
+#
+# The last link j = M has no next link, matching the bare exp(δ2 G_M ∂/∂p_ηM) factors that sit
+# outside the product in (A11). Both branches are folded into indicators rather than `if`,
+# since a function-level if/else lowers to torch.where and evaluates both arms:
+#
+#   nxt: [j < M]  gates the scaling and clamps the index, so the last link reads its own slot
+#        and that contribution is then multiplied by zero
+#   fst: [j = 1]  selects G_1 over G_j
+#
+#   j:   chain index, 0-based
+#   K2:  sum_i p_i^2/m_i at the momenta this sub-step sees
+def S2_link(pη: ℝ[c], j: ℝ, K2: ℝ, Q: ℝ[c], kT: ℝ, Nf: ℝ, M: ℝ, δ2: ℝ, δ4: ℝ): ℝ[c]:
+    nxt: ℝ = hstep(M - 2.0 - j)
+    jn: ℝ = j + nxt
+    e4: ℝ = exp(0.0 - δ4 * nxt * pη[jn] / Q[jn])
+    fst: ℝ = eqi(j, 0.0)
+    jp: ℝ = j - 1.0 + fst
+    G1: ℝ = K2 - Nf * kT
+    Gj: ℝ = pη[jp] * pη[jp] / Q[jp] - kT
+    G: ℝ = fst * G1 + (1.0 - fst) * Gj
+    nv: ℝ = (pη[j] * e4 + δ2 * G) * e4
+    return for b: ℕ(M) → eqi(b, j) * nv + (1.0 - eqi(b, j)) * pη[b]
+
+# The descending half of S_2^NHC: the j = M term followed by the product over j = M-1 down to
+# 1, Eq. (A11) read right to left.
+def S2_down(pη0: ℝ[c], p: ℝ[z, 3], m: ℝ[z], Q: ℝ[c], kT: ℝ, Nf: ℝ, nat: ℝ, M: ℝ, δ2: ℝ, δ4: ℝ): ℝ[c]:
+    K2: ℝ = twoK(p, m, nat)
+    pη: ℝ[c] = pη0
+    for b: ℕ(M):
+        jr = b * 1.0
+        pη = S2_link(pη, M - 1.0 - jr, K2, Q, kT, Nf, M, δ2, δ4)
+    return pη
+
+# The ascending half, j = 1 up to M. It runs after the momenta have been rescaled, so its
+# sum_i p_i^2/m_i is the rescaled one — which is what makes the kernel symmetric.
+def S2_up(pη0: ℝ[c], p: ℝ[z, 3], m: ℝ[z], Q: ℝ[c], kT: ℝ, Nf: ℝ, nat: ℝ, M: ℝ, δ2: ℝ, δ4: ℝ): ℝ[c]:
+    K2: ℝ = twoK(p, m, nat)
+    pη: ℝ[c] = pη0
+    for b: ℕ(M):
+        jr = b * 1.0
+        pη = S2_link(pη, jr, K2, Q, kT, Nf, M, δ2, δ4)
+    return pη
+
+# The coordinate factors of (A11), prod_j exp(δ p_ηj / Q_j ∂/∂η_j), i.e. the chain equation
+# of motion (A2a) η̇_j = p_ηj / Q_j. These never act back on the dynamics; η exists so that
+# the conserved quantity and the metric factor can be formed.
+def η_update(η: ℝ[c], pη: ℝ[c], Q: ℝ[c], δ: ℝ, M: ℝ): ℝ[c]:
+    return for j: ℕ(M) → η[j] + δ * pη[j] / Q[j]
+
+# The particle factors of (A11), prod_i exp(-δ p_η1/Q_1 p_i · ∂/∂p_i). By the identity (A12),
+# exp(c x ∂/∂x) f(x) = f(x e^c), this is the single rescaling p_i <- p_i e^{-δ p_η1/Q_1} —
+# the friction term of (A1b). The thermostat only ever scales momenta, never shifts them.
+def p_rescale(p: ℝ[z, 3], pη: ℝ[c], Q: ℝ[c], δ: ℝ, nat: ℝ): ℝ[z, 3]:
+    s: ℝ = exp(0.0 - δ * pη[0] / Q[0])
+    return for i: ℕ(nat) → for a: ℕ(3) → p[i, a] * s
+
+# η_c := sum_{j=2}^{M} η_j, defined after Eq. (17) and used in (A3) and (A6).
+def η_c(η: ℝ[c], M: ℝ): ℝ:
+    return sum(for j: ℕ(M) → η[j] * (1.0 - eqi(j, 0.0)))
+
+# The thermostat part of the conserved energy-like quantity H', Eq. (A3):
+#
+#     H' = H(r,p) + sum_j p_ηj^2 / (2 Q_j) + N_f kT η_1 + kT η_c.
+#
+# Adding the potential and kinetic energies gives H' itself, which is exactly conserved and is
+# the sharpest single check that the integrator is right.
+def nhc_energy(η: ℝ[c], pη: ℝ[c], Q: ℝ[c], kT: ℝ, Nf: ℝ, M: ℝ): ℝ:
+    chain: ℝ = sum(for j: ℕ(M) → 0.5 * pη[j] * pη[j] / Q[j])
+    return chain + Nf * kT * η[0] + kT * η_c(η, M)
+
+# The conserved momentum-like quantity K(x) := P e^{η_1}, Eq. (A4), where P = sum_i p_i. It is
+# conserved only in the absence of external forces, i.e. when sum_i F_i = 0; the harmonic
+# fixture below does not satisfy that unless its spring constants vanish.
+def conserved_K(p: ℝ[z, 3], η: ℝ[c], nat: ℝ): ℝ[3]:
+    s: ℝ = exp(η[0])
+    return for a: ℕ(3) → sum(for i: ℕ(nat) → p[i, a]) * s
+
+# The metric factor e^{-w} = exp(N_f η_1 + η_c), Eq. (A6). The measure e^{-w} dx is conserved
+# along the trajectory, which is what makes time averages sample the canonical ensemble.
+def metric_factor(η: ℝ[c], Nf: ℝ, M: ℝ): ℝ:
+    return exp(Nf * η[0] + η_c(η, M))
+
+# The Suzuki-Yoshida weight x_α for α in {1,2,3}, Eq. (A10). The outer two are equal, so one
+# indicator selects between them, and they sum to 1.
+#
+#   a: alpha - 1, so 0, 1 or 2
+def sy_x(a: ℝ): ℝ:
+    mid: ℝ = eqi(a, 1.0)
+    return 1.3512071919596578 * (1.0 - mid) - 1.7024143839193153 * mid
+
+# b mod 3, by counting rather than dividing: floor(b/3) is how many of 3, 6, 9, ... fit below
+# b. mx only has to be at least L/3 for the count to be complete.
+def mod3(b: ℝ, mx: ℝ): ℝ:
+    f: ℝ = sum(for k: ℕ(mx) → hstep(b - 3.0 * (k * 1.0 + 1.0)))
+    return b - 3.0 * f
+
+# The sub-step lengths δ_α of Eq. (A10). With n sub-steps per half time step,
+#
+#     e^{iL_NHC Δt/2} = ( e^{iL_NHC Δt/(2n)} )^n,    δ_α := x_α Δt/(2n),
+#
+# so for a propagator of length delta = Δt/2 each sub-step is x_α delta / n and the n repeats
+# of the three weights compose to exactly delta. Precomputing them flattens what would
+# otherwise be a third level of nested loop in the caller.
+#
+# ndiv is explicit because ASE departs from this. ase.md.nose_hoover_chain divides by
+# len(FOURTH_ORDER_COEFFS), which is always 3, so its thermostat propagates for n·delta/3 and
+# agrees with (A10) only at n = 3. Measured over 400 steps of one system, ASE's divisor gives
+# mean temperatures of 270, 172, 147, 344 and 290 K for n = 1, 2, 3, 6, 9, while delta/n gives
+# 146.83 K for every one of them — which is what a pure integration refinement must do.
+#
+#   delta: the propagator length asked for, Δt/2
+#   L:     3n, the number of sub-steps
+#   mx:    any bound at or above L/3
+#   ndiv:  n for Eq. (A10), or 3.0 to reproduce ASE bit for bit
+def sy_deltas(delta: ℝ, L: ℝ, mx: ℝ, ndiv: ℝ): ℝ[c]:
+    return for b: ℕ(L) → sy_x(mod3(b * 1.0, mx)) * delta / ndiv
+
+# Harmonic reference potential U(r): every particle in its own well. This is a fixture, not
+# physics — it is exactly representable in both Physika and ASE, so any disagreement in a
+# trajectory is unambiguously the integrator. Swap in mace_energy for real forces.
+#
+#   anc: ℝ[N,3] well centres
+#   ks:  ℝ[N] per-particle spring constant in eV/Å²
+def harmonic_energy(r: ℝ[z, 3], anc: ℝ[z, 3], ks: ℝ[z], nat: ℝ): ℝ:
+    return sum(for i: ℕ(nat) → sum(for a: ℕ(3) → 0.5 * ks[i] * (r[i, a] - anc[i, a]) * (r[i, a] - anc[i, a])))
+
+# The same forces analytically, F_i = -∂U/∂r_i = -k_i (r_i - a_i).
+def harmonic_forces(r: ℝ[z, 3], anc: ℝ[z, 3], ks: ℝ[z], nat: ℝ): ℝ[z, 3]:
+    return for i: ℕ(nat) → for a: ℕ(3) → 0.0 - ks[i] * (r[i, a] - anc[i, a])
+
+# The same forces as the negative energy gradient, which is the form a learned potential
+# takes: replace harmonic_energy with mace_energy and nothing else changes. The gate checks
+# this against harmonic_forces, so the autograd route is known to be the same physics.
+#
+# Note that codegen marks a variable requires_grad only if it is a grad() target in the same
+# file, so a program calling this must also contain a top-level grad on an upstream leaf.
+# Inside an MD loop that is automatic, since r descends from r0.
+def harmonic_forces_ad(r: ℝ[z, 3], anc: ℝ[z, 3], ks: ℝ[z], nat: ℝ): ℝ[z, 3]:
+    e: ℝ = harmonic_energy(r, anc, ks, nat)
+    gr: ℝ[z, 3] = grad(e, r)
+    return for i: ℕ(nat) → for a: ℕ(3) → 0.0 - gr[i, a]
