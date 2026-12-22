@@ -1,5 +1,5 @@
 import pytest
-from tests.conftest import exec_phyk
+from tests.conftest import exec_phyk, run_phyk
 
 
 @pytest.fixture(scope="module")
@@ -39,3 +39,30 @@ class TestSuperscript:
     def test_differentiability(self, ns):
         # Test differentiability
         assert ns["grad_value"] == 4.0
+
+    def test_resolve_powers(self):
+        # Test for `resolve_powers` function.
+
+        # test as expression
+        src = ("x: ℝ = 2.0\n"
+               "square_x: ℝ = x²")
+        ns = run_phyk(src)
+        assert ns["square_x"] == 4.0
+
+        # test as variable
+        src = ("x²: ℝ = 2.0\n"
+               "square_x: ℝ = x²\n")
+        ns = run_phyk(src)
+        assert ns["square_x"] == 2.0
+
+        # test as both variable and expr
+        src = ("x²: ℝ = 2.0\n"
+               "square_x²: ℝ = (x²)²\n")
+        ns = run_phyk(src)
+        assert ns["square_x_sq"] == 4.0
+
+        # test for `x_sq` redeclaration
+        src = ("x²: ℝ = 2.0\n"
+               "x_sq: ℝ = 3.0\n")
+        ns = run_phyk(src)
+        assert ns["x_sq"] == 3.0
