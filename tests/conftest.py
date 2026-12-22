@@ -82,6 +82,7 @@ def run_phyk(src: str, phyk_file: Optional[str] = None) -> dict:
         program_ast,
         pm.symbol_table,
     )
+    ast = resolve_superscript_names(ast)
     code = from_ast_to_torch(ast, print_code=False)
     ns: dict = {
         "compute_grad": compute_grad,
