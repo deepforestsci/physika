@@ -1,0 +1,70 @@
+# π: pi
+# ε0: Vacuum Permittivity
+# μ0: Vacuum Permeability
+π, ε0, μ0: ℝ = 3.141592653589793, 8.8541878128e-12, 1.25663706212e-6
+
+# p1: Position 1
+# p2: Position 2
+# Eucledean Distance
+def euclidean_distance(p1: ℝ[n], p2: ℝ[n]): ℝ:
+    total: ℝ = 0
+    for i:
+        total += (p1[i] - p2[i])**2
+    return total**(1/2)
+
+# q: Charge of Particle
+# x: Position of Particle
+# y: Position at which field is calculated
+# Electric Field
+def E(q: ℝ, x: ℝ[3], y: ℝ[3]): ℝ[3]:
+    dist: ℝ = euclidean_distance(x, y)
+    return (1 / (4 * π * ε0)) * (q / dist**2) * ((y - x) / dist)
+
+E(1.0e-9, [1.0, 1.0, 1.0], [0.0, 0.0, 0.0])
+
+# q: Charges of each particle
+# x: Positions of each particle
+# x2: Position at which field is calculated
+# Electric Field due to multiple charges
+def E_n(q: ℝ[n], x: ℝ[n, 3], x2: ℝ[3]): ℝ[3]:
+    total: ℝ[3] = zeros(3)
+    for i:
+        total += E(q[i], x[i], x2)
+    return total
+
+E_n([1.0e-9, -1.0e-9], [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], [0.0, 0.0, 0.0])
+
+# a: Vector 1
+# b: Vector 2
+# Cross Product
+def cross(a: ℝ[3], b: ℝ[3]): ℝ[3]:
+    return [a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0]]
+
+# q1: Charge of Particle
+# v1: Velocity of Particle
+# x1: Position of Particle
+# x2: Position at which field is calculated
+# Magnetic Field
+def B(q1: ℝ, v1: ℝ[3], x1: ℝ[3], x2: ℝ[3]): ℝ[3]:
+    dist: ℝ = euclidean_distance(x1, x2)
+    return (μ0 / (4 * π)) * (q1 / dist**2) * cross(v1, (x2 - x1) / dist)
+
+B(1.0e-9, [1.0e5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+
+# q: Charges of each particle
+# v: Velocities of each particle
+# x: Positions of each particle
+# x2: Position at which field is calculated
+# Magnetic Field due to multiple charges
+def B_n(q: ℝ[n], v: ℝ[n, 3], x: ℝ[n, 3], x2: ℝ[3]): ℝ[3]:
+    total: ℝ[3] = zeros(3)
+    for i:
+        total += B(q[i], v[i], x[i], x2)
+    return total
+
+B_n([1.0e-9, 1.0e-9],
+    [[1.0e5, 0.0, 0.0], [-1.0e5, 0.0, 0.0]],
+    [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]],
+    [0.0, 0.0, 0.0])
