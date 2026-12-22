@@ -1,0 +1,43 @@
+{
+  "format": "physika-mat/molecule-graph",
+  "version": 1,
+  "species": ["X", "Si", "Ge", "C", "H", "Cl"],
+  "passivants": ["H", "Cl"],
+  "rdkit_version": "2024.03.5",
+  "notes": "Atom order is RDKit's after AddHs: heavy atoms in SMILES order, then hydrogens. Indices are meaningful only within a record. Bond order and 3D coordinates are not exported; the reference model uses neither.",
+  "molecules": [
+    {
+      "smiles": "[GeH4]",
+      "n_atoms": 5,
+      "symbols": ["Ge", "H", "H", "H", "H"],
+      "Z": [2, 4, 4, 4, 4],
+      "bonds": [[0, 1], [0, 2], [0, 3], [0, 4]],
+      "anchor": [1, 0, 0, 0, 0],
+      "mass": 76.64199999999998,
+      "counts": [0, 0, 1, 0, 4, 0],
+      "n_rings": 0
+    },
+    {
+      "smiles": "[SiH4]",
+      "n_atoms": 5,
+      "symbols": ["Si", "H", "H", "H", "H"],
+      "Z": [1, 4, 4, 4, 4],
+      "bonds": [[0, 1], [0, 2], [0, 3], [0, 4]],
+      "anchor": [1, 0, 0, 0, 0],
+      "mass": 32.117999999999995,
+      "counts": [0, 1, 0, 0, 4, 0],
+      "n_rings": 0
+    },
+    {
+      "smiles": "C[SiH3]",
+      "n_atoms": 8,
+      "symbols": ["C", "Si", "H", "H", "H", "H", "H", "H"],
+      "Z": [3, 1, 4, 4, 4, 4, 4, 4],
+      "bonds": [[0, 1], [0, 2], [0, 3], [0, 4], [1, 5], [1, 6], [1, 7]],
+      "anchor": [1, 1, 0, 0, 0, 0, 0, 0],
+      "mass": 46.14500000000001,
+      "counts": [0, 1, 0, 1, 6, 0],
+      "n_rings": 0
+    }
+  ]
+}

@@ -1,0 +1,599 @@
+# Si(100) diamond lattice: graph setup and operations, vectorised and differentiable.
+# Physika port of Site / System / get_si_100_lattice_3d from epitaxy_suite/lkmc.py.
+#
+# Species codes: X = 0, Si = 1, Ge = 2, C = 3, H = 4, Cl = 5
+# Site index:    p = L*nx*ny + jy*nx + ix   (x fastest, then y, then layer L)
+#
+# Parameters shared across this file, not repeated per function:
+#   n:     site count
+#   nx, ny, nz: lattice size in cells along x, y and layers along z
+#   a:     cubic lattice constant, 5.43 Å for Si
+#   pos:   ℝ[n,3] site positions
+#   H:     ℝ[3,3] cell matrix, diagonal
+#   pbc:   ℝ[3] periodic flags, 1 periodic and 0 open
+#   occ:   ℝ[n] species code per site
+#   Y:     ℝ[n,S] one-hot occupancy
+#   A1:    nearest-neighbour adjacency
+#   A2:    full-shell adjacency
+#   p, j:  site indices
+#   L:     layer index
+#   ix, jy: in-plane cell indices
+#
+# Counts are ℝ rather than ℕ, since `for p: ℕ(n)` accepts an ℝ bound while a ℕ parameter
+# needs a declared ℕ variable.
+
+# Default cutoffs, placed mid-gap between the 2.3513 / 3.8396 / 4.5023 Å shells.
+RC_NN: ℝ = 3.095
+RC_ALL: ℝ = 4.171
+
+# Step [t >= 0], exact for integer t. Its gradient is meaningless, so use it only on the
+# exact combinatorial path, never where a gradient flows.
+#
+#   t: value tested against zero
+def hstep(t: ℝ): ℝ:
+    return (abs(t + 1.0) - abs(t) + 1.0) * 0.5
+
+# Equality indicator [a = b], exact for integer a and b.
+def eqi(a: ℝ, b: ℝ): ℝ:
+    return hstep(a - b) * hstep(b - a)
+
+# Step [x > 0], exact 0 or 1 for any x != 0. Bind the argument to one local when calling:
+# an inline `abs(rc - d) + rc - d` parses as `(abs(x) + rc) - d` and loses the cancellation.
+#
+#   x: value tested against zero
+def step_pos(x: ℝ): ℝ:
+    return (abs(x) + x) / (2.0 * abs(x))
+
+# Column of ones, ℝ[n,1]. Used as the right operand of a matmul to reduce along a row.
+def ones_col(n: ℝ): ℝ[q, 1]:
+    return for p: ℕ(n) → for c: ℕ(1) → 0.0 * c + 1.0
+
+# Reshapes a vector into a column, ℝ[n] -> ℝ[n,1], so it can be fed to `@`.
+#
+#   v: the vector to reshape
+def col_of(v: ℝ[q], n: ℝ): ℝ[q, 1]:
+    return for p: ℕ(n) → for c: ℕ(1) → 0.0 * c + v[p]
+
+# Reshapes a column back into a vector, ℝ[n,1] -> ℝ[n].
+#
+#   c: the column to flatten
+def flat_col(c: ℝ[q, 1]): ℝ[q]:
+    return c[:, 0]
+
+# Repeats a 3-vector n times into ℝ[n,3]. Stands in for broadcasting, which the language
+# does not have, so that `pos - tile_row(r, n)` is legal.
+#
+#   v: the row to repeat
+def tile_row(v: ℝ[3], n: ℝ): ℝ[q, 3]:
+    return for j: ℕ(n) → v
+
+# Matrix-vector product. Routed through a column because only rank-2 `@` is accepted.
+#
+#   A: the matrix
+#   v: the vector
+#   c: v as a column
+#   r: the product, still a column
+def matvec(A: ℝ[q, q], v: ℝ[q], n: ℝ): ℝ[q]:
+    c: ℝ[n, 1] = col_of(v, n)
+    r: ℝ[n, 1] = A @ c
+    return flat_col(r)
+
+# Sum of each row of A, as ℝ[n].
+#
+#   A: the matrix to reduce
+#   o: ones column
+#   r: the row sums, still a column
+def row_sums(A: ℝ[q, q], n: ℝ): ℝ[q]:
+    o: ℝ[n, 1] = ones_col(n)
+    r: ℝ[n, 1] = A @ o
+    return flat_col(r)
+
+# Offset-cycle index of layer 0, which is (4 - nz mod 4) mod 4. Counted rather than divided,
+# there being no mod.
+#
+#   k: running cycle position, 0..3
+#   p: the resulting phase
+def phase0(nz: ℝ): ℝ:
+    k: ℝ = 0.0
+    for L: ℕ(nz):
+        k = k + 1.0
+        if k > 3.5:
+            k = 0.0
+    p: ℝ = 4.0 - k
+    if p > 3.5:
+        p = 0.0
+    return p
+
+# In-plane x offset of cycle position k, in units of the pitch d = a/sqrt(2). The cycle is
+# (1/2,1/2), (0,1/2), (0,0), (1/2,0) for k = 0..3.
+#
+#   k: cycle position, 0..3
+def offx(k: ℝ): ℝ:
+    return 0.5 * (eqi(k, 0.0) + eqi(k, 3.0))
+
+# In-plane y offset of cycle position k, same cycle as offx.
+#
+#   k: cycle position, 0..3
+def offy(k: ℝ): ℝ:
+    return 0.5 * (eqi(k, 0.0) + eqi(k, 1.0))
+
+# Site positions of an nx by ny by nz diamond100 slab.
+#
+#   nc:     sites per layer
+#   ns:     total sites
+#   d:      in-plane pitch, a/sqrt(2)
+#   dz:     layer spacing, a/4
+#   k:      running cycle position
+#   ox, oy: in-plane offsets of the current layer
+#   sid:    flat site index
+def build_pos(nx: ℝ, ny: ℝ, nz: ℝ, a: ℝ): ℝ[q, 3]:
+    nc: ℝ = nx * ny
+    ns: ℝ = nx * ny * nz
+    P: ℝ[ns, 3] = zeros(ns, 3)
+    d: ℝ = a / sqrt(2.0)
+    dz: ℝ = a * 0.25
+    k: ℝ = phase0(nz)
+    for L: ℕ(nz):
+        ox = offx(k)
+        oy = offy(k)
+        for jy: ℕ(ny):
+            for ix: ℕ(nx):
+                sid = L * nc + jy * nx + ix
+                P[sid, 0] = (ix + ox) * d
+                P[sid, 1] = (jy + oy) * d
+                P[sid, 2] = L * dz
+        k = k + 1.0
+        if k > 3.5:
+            k = 0.0
+    return P
+
+# Cell matrix, diagonal. x and y carry the periodic pitch; H[2,2] is an inert vacuum box,
+# since z is open and cancels in the H s round trip.
+#
+#   d: in-plane pitch, a/sqrt(2)
+def build_cell(nx: ℝ, ny: ℝ, nz: ℝ, a: ℝ): ℝ[3, 3]:
+    d: ℝ = a / sqrt(2.0)
+    H: ℝ[3, 3] = zeros(3, 3)
+    H[0, 0] = nx * d
+    H[1, 1] = ny * d
+    H[2, 2] = nz * a * 0.25 + 20.0
+    return H
+
+# The three periods of a diagonal cell, as ℝ[3].
+def cell_lengths(H: ℝ[3, 3]): ℝ[3]:
+    return for k: ℕ(3) → H[k, k]
+
+# Minimum-image distance from site p to every site, as ℝ[n], in one pass of tensor ops.
+# Per axis of period L it uses (L - |2d - L|)/2, which is exact and has no singularity at
+# d = L/2; open axes are masked out rather than given a large period, which would lose
+# precision. The self pair is pushed beyond any cutoff before the sqrt, since sqrt(0) has an
+# infinite derivative that turns every force into NaN.
+#
+#   p:  index of the site measured from
+#   o3: ones column of length 3, to sum over axes
+#   Lv: the three periods
+#   T:  pos[p] tiled to ℝ[n,3]
+#   Lm: Lv tiled to ℝ[n,3]
+#   Pm: pbc tiled to ℝ[n,3]
+#   D:  absolute displacement per axis
+#   W:  D wrapped into the minimum image
+#   M:  W on periodic axes, D on open ones
+#   s:  squared distance per site
+def dist_row(pos: ℝ[q, 3], H: ℝ[3, 3], pbc: ℝ[3], p: ℝ, n: ℝ): ℝ[q]:
+    o3: ℝ[3, 1] = ones_col(3.0)
+    Lv: ℝ[3] = cell_lengths(H)
+    T: ℝ[n, 3] = tile_row(pos[p], n)
+    Lm: ℝ[n, 3] = tile_row(Lv, n)
+    Pm: ℝ[n, 3] = tile_row(pbc, n)
+    D: ℝ[n, 3] = abs(pos - T)
+    W: ℝ[n, 3] = (Lm - abs(2.0 * D - Lm)) * 0.5
+    M: ℝ[n, 3] = Pm * W + (1.0 - Pm) * D
+    sq: ℝ[n, 1] = (M * M) @ o3
+    s: ℝ[n] = flat_col(sq)
+    return for j: ℕ(n) → sqrt(s[j] + 1.0e8 * eqi(j, p))
+
+# Wraps a fractional displacement into [-1/2, 1/2]. Exact because both fractional
+# coordinates lie in [0,1), so the difference lies in (-1,1).
+#
+#   t: fractional displacement, in (-1,1)
+def wrapfrac(t: ℝ): ℝ:
+    out: ℝ = t
+    if t > 0.5:
+        out = t - 1.0
+    if t < -0.5:
+        out = t + 1.0
+    return out
+
+# Signed minimum-image displacement from rj to ri, for a cell of any shape.
+#
+#   Hinv:   H⁻¹, the inverse cell
+#   ri, rj: the two positions
+#   dr:     raw displacement
+#   ds:     dr in fractional coordinates
+#   dw:     ds wrapped into the minimum image
+def mic_vec(H: ℝ[3, 3], Hinv: ℝ[3, 3], ri: ℝ[3], rj: ℝ[3], pbc: ℝ[3]): ℝ[3]:
+    dr: ℝ[3] = for k: ℕ(3) → ri[k] - rj[k]
+    ds: ℝ[3] = for k: ℕ(3) → sum(for m: ℕ(3) → Hinv[k, m] * dr[m])
+    dw: ℝ[3] = for k: ℕ(3) → pbc[k] * wrapfrac(ds[k]) + (1.0 - pbc[k]) * ds[k]
+    return for k: ℕ(3) → sum(for m: ℕ(3) → H[k, m] * dw[m])
+
+# Dense 0/1 adjacency over pairs within rcut, diagonal excluded. The edge set is deliberately
+# hard: a derivative with respect to which pairs are neighbours is not a physical quantity.
+#
+#   rcut: neighbour cutoff radius
+#   A:    the adjacency being filled
+#   dr:   distances from site p to every site
+def adjacency(pos: ℝ[q, 3], H: ℝ[3, 3], pbc: ℝ[3], rcut: ℝ, n: ℝ): ℝ[q, q]:
+    A: ℝ[n, n] = zeros(n, n)
+    for p: ℕ(n):
+        dr: ℝ[n] = dist_row(pos, H, pbc, p, n)
+        A[p, :] = for j: ℕ(n) → step_pos(rcut - dr[j])
+    return A
+
+# Behler-Parrinello cutoff weight, 1/2(cos(pi r / rc) + 1), falling smoothly to zero at rc so
+# an energy built from it neither jumps nor kinks.
+#
+#   rij: pair distance
+#   rc:  cutoff radius
+#   θ:   the scaled angle, pi * rij / rc
+def fc(rij: ℝ, rc: ℝ): ℝ:
+    θ: ℝ = 3.141592653589793 * rij / rc
+    if rij < rc:
+        return 0.5 * (cos(θ) + 1.0)
+    else:
+        return 0.0
+
+# Smoothly weighted adjacency: the hard edge set A selects which pairs contribute, fc sets by
+# how much. Differentiable in pos and H, which is what makes forces available.
+#
+#   A:  hard adjacency gating the pairs
+#   rc: cutoff radius
+#   W:  the weighted adjacency being filled
+#   dr: distances from site p to every site
+def weight_matrix(pos: ℝ[q, 3], H: ℝ[3, 3], pbc: ℝ[3], A: ℝ[q, q], rc: ℝ, n: ℝ): ℝ[q, q]:
+    W: ℝ[n, n] = zeros(n, n)
+    for p: ℕ(n):
+        dr: ℝ[n] = dist_row(pos, H, pbc, p, n)
+        W[p, :] = for j: ℕ(n) → A[p, j] * fc(dr[j], rc)
+    return W
+
+# Starting occupancy: Si for the lowest n_start_layers layers, X above.
+#
+#   n_start_layers: number of solid substrate layers
+#   nfill:          index of the first empty site
+def init_occ(nx: ℝ, ny: ℝ, nz: ℝ, n_start_layers: ℝ): ℝ[q]:
+    ns: ℝ = nx * ny * nz
+    nfill: ℝ = n_start_layers * nx * ny
+    occ: ℝ[ns] = zeros(ns)
+    for p: ℕ(ns):
+        occ[p] = hstep(nfill - 1.0 - p)
+    return occ
+
+# Index below which sites are frozen substrate and carry no process.
+#
+#   n_start_layers: number of solid substrate layers
+def start_layer_index(nx: ℝ, ny: ℝ, n_start_layers: ℝ): ℝ:
+    return (n_start_layers - 1.0) * nx * ny
+
+# One-hot occupancy from integer codes, ℝ[n,nspec]. The tau -> 0 limit of soft_onehot.
+#
+#   nspec: number of species, 6 here
+#   Y:     the one-hot being filled
+def hard_onehot(occ: ℝ[q], n: ℝ, nspec: ℝ): ℝ[q, w]:
+    Y: ℝ[n, nspec] = zeros(n, nspec)
+    for p: ℕ(n):
+        for s: ℕ(nspec):
+            Y[p, s] = eqi(occ[p], s)
+    return Y
+
+# Differentiable occupancy: row-wise softmax of species logits at temperature tau, so each row
+# is a point on the simplex and grad(f(logits), logits) is the species derivative.
+#
+#   logits: ℝ[n,nspec] species scores
+#   nspec:  number of species
+#   tau:    temperature; tau -> 0 recovers hard_onehot
+#   e:      unnormalised weights for one site
+#   z:      their sum, the partition function
+def soft_onehot(logits: ℝ[q, w], n: ℝ, nspec: ℝ, tau: ℝ): ℝ[q, w]:
+    Y: ℝ[n, nspec] = zeros(n, nspec)
+    for p: ℕ(n):
+        e: ℝ[nspec] = for s: ℕ(nspec) → exp(logits[p, s] / tau)
+        z = sum(e)
+        Y[p, :] = for s: ℕ(nspec) → e[s] / z
+    return Y
+
+# Weight of one species across all sites, read off the one-hot so it stays differentiable.
+#
+#   code: the species code to select
+def spec_weight(Y: ℝ[q, w], code: ℝ): ℝ[q]:
+    return Y[:, code]
+
+# Weight of T = {H, X, Cl}: "not a real host atom". X is included so that bonding checks can
+# use a single set. For "occupied by a passivant" use term0_weight instead.
+#
+#   x, h, c: the X, H and Cl columns of Y
+def term_weight(Y: ℝ[q, w]): ℝ[q]:
+    x: ℝ[q] = Y[:, 0]
+    h: ℝ[q] = Y[:, 4]
+    c: ℝ[q] = Y[:, 5]
+    return x + h + c
+
+# Weight of T0 = {H, Cl}: passivants specifically, excluding vacancies. Using term_weight for
+# this question would silently count a vacancy as a passivant.
+#
+#   h, c: the H and Cl columns of Y
+def term0_weight(Y: ℝ[q, w]): ℝ[q]:
+    h: ℝ[q] = Y[:, 4]
+    c: ℝ[q] = Y[:, 5]
+    return h + c
+
+# Coordination number of every site under adjacency A.
+#
+#   A: the adjacency to count over
+def coordination(A: ℝ[q, q], n: ℝ): ℝ[q]:
+    return row_sums(A, n)
+
+# For each site, the total weight carried by its neighbours under A. This is the one
+# operation behind every "how many of my neighbours are X" query.
+#
+#   A: the adjacency defining neighbours
+#   w: per-site weight being summed, e.g. a species mask
+def neighbor_count(A: ℝ[q, q], w: ℝ[q], n: ℝ): ℝ[q]:
+    return matvec(A, w, n)
+
+# Highest z holding a non-X site, or -1 if none; all lattice z are >= 0.
+#
+#   zc:   the z column of pos
+#   zmax: running maximum
+def max_filled_z(pos: ℝ[q, 3], occ: ℝ[q], n: ℝ): ℝ:
+    zc: ℝ[n] = pos[:, 2]
+    zmax: ℝ = 0.0 - 1.0
+    for p: ℕ(n):
+        if occ[p] > 0.5:
+            if zc[p] > zmax:
+                zmax = zc[p]
+    return zmax
+
+# Topmost filled z in each x-y column, or -1 for an empty column. A column is keyed by
+# (cycle position, ix, jy), not by (ix, jy) alone, because successive layers are offset by
+# half a cell -- so there are 4*nx*ny columns, not nx*ny.
+#
+#   nc:   sites per layer
+#   ncol: column count, 4*nx*ny
+#   nsz:  total sites
+#   zc:   the z column of pos
+#   tops: the per-column maxima being filled
+#   k:    running cycle position
+def column_top_z(pos: ℝ[q, 3], occ: ℝ[q], nx: ℝ, ny: ℝ, nz: ℝ): ℝ[w]:
+    nc: ℝ = nx * ny
+    ncol: ℝ = 4.0 * nx * ny
+    nsz: ℝ = nx * ny * nz
+    zc: ℝ[nsz] = pos[:, 2]
+    tops: ℝ[ncol] = zeros(ncol)
+    for c: ℕ(ncol):
+        tops[c] = 0.0 - 1.0
+    k: ℝ = phase0(nz)
+    for L: ℕ(nz):
+        for jy: ℕ(ny):
+            for ix: ℕ(nx):
+                p = L * nc + jy * nx + ix
+                if occ[p] > 0.5:
+                    tops[k * nc + jy * nx + ix] = zc[p]
+        k = k + 1.0
+        if k > 3.5:
+            k = 0.0
+    return tops
+
+# Mean surface height in nm, over columns holding at least one filled site.
+#
+#   ncol:   column count
+#   tops:   per-column topmost z
+#   live:   marks columns holding a filled site
+#   n_live: how many that is
+def surface_height_nm(pos: ℝ[q, 3], occ: ℝ[q], nx: ℝ, ny: ℝ, nz: ℝ): ℝ:
+    ncol: ℝ = 4.0 * nx * ny
+    tops: ℝ[ncol] = column_top_z(pos, occ, nx, ny, nz)
+    live: ℝ[ncol] = for c: ℕ(ncol) → hstep(tops[c])
+    n_live: ℝ = sum(live)
+    return sum(live * tops) / n_live * 0.1
+
+# Surface roughness in nm: the population standard deviation of the column tops, matching
+# numpy's default ddof = 0.
+#
+#   ncol:   column count
+#   tops:   per-column topmost z
+#   live:   marks columns holding a filled site
+#   n_live: how many that is
+#   mu:     their mean height
+#   dv:     deviations from mu
+def surface_width_nm(pos: ℝ[q, 3], occ: ℝ[q], nx: ℝ, ny: ℝ, nz: ℝ): ℝ:
+    ncol: ℝ = 4.0 * nx * ny
+    tops: ℝ[ncol] = column_top_z(pos, occ, nx, ny, nz)
+    live: ℝ[ncol] = for c: ℕ(ncol) → hstep(tops[c])
+    n_live: ℝ = sum(live)
+    mu: ℝ = sum(live * tops) / n_live
+    dv: ℝ[ncol] = for c: ℕ(ncol) → tops[c] - mu
+    return sqrt(sum(live * dv * dv) / n_live) * 0.1
+
+# Marks empty sites lying more than depth below the growth front, which count as bulk
+# vacancies. Pass a very large depth to disable.
+#
+#   depth: how far below the front counts as buried
+#   zf:    the front height
+#   zc:    the z column of pos
+def buried_empty_weight(pos: ℝ[q, 3], occ: ℝ[q], n: ℝ, depth: ℝ): ℝ[q]:
+    zf: ℝ = max_filled_z(pos, occ, n)
+    zc: ℝ[n] = pos[:, 2]
+    out: ℝ[n] = zeros(n)
+    for p: ℕ(n):
+        if occ[p] < 0.5:
+            if zc[p] < zf - depth:
+                out[p] = 1.0
+    return out
+
+# Marks the sites a KMC step should consider, 1 for active. An empty site is active unless it
+# is vacuum, fully buried or has nothing to bind to, with a buried bulk vacancy active
+# regardless so the sweep can reach it; a filled site is active if it is a passivant or still
+# has an empty immediate neighbour; anything below sli is frozen substrate.
+#
+#   sli:       start_layer_index; sites below it are frozen substrate
+#   depth:     how far below the front counts as a buried vacancy
+#   emask:     weight of X per site
+#   tmask:     weight of T = {H, X, Cl}
+#   t0mask:    weight of T0 = {H, Cl}
+#   bind:      weight of species that can be bonded to, 1 - tmask
+#   nb_empty:  empty neighbours in the full shell
+#   nb_all:    all neighbours in the full shell
+#   imm_empty: empty nearest neighbours
+#   binders:   nearest neighbours available to bond to
+#   buried:    marks buried bulk vacancies
+#   av:        activity of the site under consideration
+def site_available(pos: ℝ[q, 3], occ: ℝ[q], Y: ℝ[q, w], A1: ℝ[q, q], A2: ℝ[q, q], n: ℝ, sli: ℝ, depth: ℝ): ℝ[q]:
+    emask: ℝ[n] = spec_weight(Y, 0.0)
+    tmask: ℝ[n] = term_weight(Y)
+    t0mask: ℝ[n] = term0_weight(Y)
+    bind: ℝ[n] = for p: ℕ(n) → 1.0 - tmask[p]
+    nb_empty: ℝ[n] = neighbor_count(A2, emask, n)
+    nb_all: ℝ[n] = coordination(A2, n)
+    imm_empty: ℝ[n] = neighbor_count(A1, emask, n)
+    binders: ℝ[n] = neighbor_count(A1, bind, n)
+    buried: ℝ[n] = buried_empty_weight(pos, occ, n, depth)
+    out: ℝ[n] = zeros(n)
+    for p: ℕ(n):
+        av = 0.0
+        if occ[p] < 0.5:
+            av = 1.0
+            if nb_empty[p] > nb_all[p] - 0.5:
+                av = 0.0
+            if nb_empty[p] < 0.5:
+                av = 0.0
+            if binders[p] < 0.5:
+                av = 0.0
+            if buried[p] > 0.5:
+                av = 1.0
+        if occ[p] > 0.5:
+            av = 0.0
+            if imm_empty[p] > 0.5:
+                av = 1.0
+            if t0mask[p] > 0.5:
+                av = 1.0
+        out[p] = av * hstep(p - sli)
+    return out
+
+# Returns a copy of occ with site p_id set to species sp.
+#
+#   p_id: index of the site to change
+#   sp:   species code to write
+def update_site(occ: ℝ[q], n: ℝ, p_id: ℝ, sp: ℝ): ℝ[q]:
+    return for p: ℕ(n) → occ[p] + eqi(p, p_id) * (sp - occ[p])
+
+# Smallest integer >= x, for 0 <= x < bound. Counted, there being no ceil.
+#
+#   x:     value to round up
+#   bound: exclusive upper limit on x
+#   c:     running count
+#   kr:    loop index as an ℝ, so it can be compared with x
+def ceil_pos(x: ℝ, bound: ℝ): ℝ:
+    c: ℝ = 0.0
+    for k: ℕ(bound):
+        kr = k * 1.0
+        if x > kr:
+            c = c + 1.0
+    return c
+
+# Layer count for a slab of capacity max_height_nm, matching the reference exactly. Note the
+# reference treats a height in angstrom as a layer count, making the slab about 1.36x taller
+# than asked; that is reproduced here, the value being a capacity rather than a target.
+#
+#   max_height_nm:      requested capacity in nm
+#   n_start_layers:     number of solid substrate layers
+#   bound:              exclusive upper limit for the ceil count
+#   start_layer_height: height of the substrate in Å
+def si100_size_z(max_height_nm: ℝ, n_start_layers: ℝ, a: ℝ, bound: ℝ): ℝ:
+    start_layer_height: ℝ = (n_start_layers - 1.0) * a * 0.25
+    return ceil_pos(max_height_nm * 10.0 + start_layer_height, bound)
+
+# The neighbour graph: the two adjacencies and the queries that depend only on them.
+# Fields:
+#   A1: nearest-neighbour adjacency
+#   A2: full-shell adjacency
+#   ns: site count
+#
+# Methods take a weight vector rather than an occupancy, keeping this layer purely about
+# adjacency; turning occupancy into a weight is the job of spec_weight and friends.
+class Graph:
+    A1 : ℝ[n, n]
+    A2 : ℝ[n, n]
+    ns : ℝ
+    def coordination_nn() : ℝ[m]:
+        A : ℝ[n, n] = this.A1
+        o : ℝ[n, 1] = for p: ℕ(this.ns) → for cc: ℕ(1) → 0.0 * cc + 1.0
+        r : ℝ[n, 1] = A @ o
+        return r[:, 0]
+    def coordination_all() : ℝ[m]:
+        A : ℝ[n, n] = this.A2
+        o : ℝ[n, 1] = for p: ℕ(this.ns) → for cc: ℕ(1) → 0.0 * cc + 1.0
+        r : ℝ[n, 1] = A @ o
+        return r[:, 0]
+    def count_nn(w: ℝ[n]) : ℝ[m]:
+        A : ℝ[n, n] = this.A1
+        c : ℝ[n, 1] = for p: ℕ(this.ns) → for cc: ℕ(1) → 0.0 * cc + w[p]
+        r : ℝ[n, 1] = A @ c
+        return r[:, 0]
+    def count_shell(w: ℝ[n]) : ℝ[m]:
+        A : ℝ[n, n] = this.A2
+        c : ℝ[n, 1] = for p: ℕ(this.ns) → for cc: ℕ(1) → 0.0 * cc + w[p]
+        r : ℝ[n, 1] = A @ c
+        return r[:, 0]
+
+# A lattice: its fixed geometry and neighbour graph, with the occupancy-dependent queries as
+# methods. Occupancy is passed in per call rather than stored, which keeps it available as a
+# gradient target.
+#
+# Fields:
+#   pos: ℝ[n,3] site positions
+#   H:   ℝ[3,3] cell matrix
+#   g:   the neighbour Graph
+#   sli: start_layer_index; sites below it are frozen substrate
+#
+# Declared as body fields rather than constructor parameters on purpose: the parameter form
+# would lower each one to an nn.Parameter, making the geometry learnable and sharing storage
+# with the array it was built from. Methods bind fields to locals before slicing, since a
+# `this.` field cannot be sliced directly.
+#
+# The adjacency queries come from this.g and so travel with the import. The remaining
+# methods still call free functions, which a caller must import alongside Lattice and Graph:
+# spec_weight, term_weight, max_filled_z, site_available, weight_matrix and their own
+# dependencies. Importing Graph on its own needs nothing else.
+class Lattice:
+    pos : ℝ[n, 3]
+    H : ℝ[3, 3]
+    g : Graph
+    sli : ℝ
+    def coordination_all() : ℝ[m]:
+        return this.g.coordination_all()
+    def coordination_nn() : ℝ[m]:
+        return this.g.coordination_nn()
+    def empty_neighbors(Y: ℝ[n, w]) : ℝ[m]:
+        e : ℝ[n] = spec_weight(Y, 0.0)
+        return this.g.count_shell(e)
+    def immediate_empty_neighbors(Y: ℝ[n, w]) : ℝ[m]:
+        e : ℝ[n] = spec_weight(Y, 0.0)
+        return this.g.count_nn(e)
+    def binders(Y: ℝ[n, w]) : ℝ[m]:
+        t : ℝ[n] = term_weight(Y)
+        b : ℝ[n] = for p: ℕ(this.g.ns) → 1.0 - t[p]
+        return this.g.count_nn(b)
+    def max_filled_z(occ: ℝ[n]) : ℝ:
+        P : ℝ[n, 3] = this.pos
+        return max_filled_z(P, occ, this.g.ns)
+    def available(occ: ℝ[n], Y: ℝ[n, w], depth: ℝ) : ℝ[m]:
+        P : ℝ[n, 3] = this.pos
+        A : ℝ[n, n] = this.g.A1
+        B : ℝ[n, n] = this.g.A2
+        return site_available(P, occ, Y, A, B, this.g.ns, this.sli, depth)
+    def weights(pbc: ℝ[3], rc: ℝ) : ℝ[m, m]:
+        P : ℝ[n, 3] = this.pos
+        C : ℝ[3, 3] = this.H
+        A : ℝ[n, n] = this.g.A2
+        return weight_matrix(P, C, pbc, A, rc, this.g.ns)
