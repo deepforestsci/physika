@@ -1,31 +1,35 @@
+n_space: ℕ = 3
+n_spatial: ℕ = 2 * n_space
 n_joints: ℕ = 9
 n_fingers: ℕ = 2
 fingers: ℕ = n_joints - n_fingers
 n_frames: ℕ = n_joints + 1
-n_ball: ℕ = 6
-n_cd: ℕ = 10
+n_ball: ℕ = n_spatial
+n_cd: ℕ = 1 + 3 * n_space
 n_rows: ℕ = 2 * n_fingers
 n_cols: ℕ = n_joints + n_ball + 1
 z_ball: ℕ = 2 * n_joints
-n_z: ℕ = z_ball + 9
+n_z: ℕ = z_ball + 3 * n_space
 Δt: ℝ = 0.01
-g, p_0: ℝ[3] = [0.0, 0.0, -1.0 / 980.0], [0.090644, -0.008667, 0.82423]
+g: ℝ[n_space] = [0.0, 0.0, -1.0 / 980.0]
+p_0: ℝ[n_space] = [0.090644, -0.008667, 0.82423]
 q_0: ℝ[n_joints] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.02, 0.02]
 
-I3, Z3: ℝ[3, 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+I3: ℝ[n_space, n_space] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+Z3: ℝ[n_space, n_space] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
 
 def δ(a: ℝ, b: ℝ): ℝ:
-    w: ℝ = 1.0 - abs(a - b)
-    return (w + abs(w)) / 2.0
+    w: ℝ = 1.0 - |a - b|
+    return (w + |w|) / 2.0
 
-def mv3(M: ℝ[3, 3], v: ℝ[3]): ℝ[3]:
-    return for i:ℕ(3) → ∑(for j:ℕ(3) → M[i, j] * v[j])
+def mv3(M: ℝ[n_space, n_space], v: ℝ[n_space]): ℝ[n_space]:
+    return for i:ℕ(n_space) → ∑(for j:ℕ(n_space) → M[i, j] * v[j])
 
-def mv6(M: ℝ[6, 6], v: ℝ[6]): ℝ[6]:
-    return for i:ℕ(6) → ∑(for j:ℕ(6) → M[i, j] * v[j])
+def mv6(M: ℝ[n_spatial, n_spatial], v: ℝ[n_spatial]): ℝ[n_spatial]:
+    return for i:ℕ(n_spatial) → ∑(for j:ℕ(n_spatial) → M[i, j] * v[j])
 
-def skew(v: ℝ[3]): ℝ[3, 3]:
-    K: ℝ[3, 3] = zeros(3, 3)
+def skew(v: ℝ[n_space]): ℝ[n_space, n_space]:
+    K: ℝ[n_space, n_space] = zeros(n_space, n_space)
     K[0, 1] = -v[2]
     K[0, 2] = v[1]
     K[1, 0] = v[2]
@@ -34,162 +38,161 @@ def skew(v: ℝ[3]): ℝ[3, 3]:
     K[2, 1] = v[0]
     return K
 
-def cross3(a: ℝ[3], b: ℝ[3]): ℝ[3]:
+def cross3(a: ℝ[n_space], b: ℝ[n_space]): ℝ[n_space]:
     return mv3(skew(a), b)
 
-def rot_axis(axis: ℝ[3], q: ℝ): ℝ[3, 3]:
-    K: ℝ[3, 3] = skew(axis)
+def rot_axis(axis: ℝ[n_space], q: ℝ): ℝ[n_space, n_space]:
+    K: ℝ[n_space, n_space] = skew(axis)
     return I3 + sin(q) * K + (1.0 - cos(q)) * (K @ K)
 
-def rot_rpy(a: ℝ[3]): ℝ[3, 3]:
+def rot_rpy(a: ℝ[n_space]): ℝ[n_space, n_space]:
     return rot_axis([0.0, 0.0, 1.0], a[2]) @ rot_axis([0.0, 1.0, 0.0], a[1]) @ rot_axis([1.0, 0.0, 0.0], a[0])
 
-def join6(w: ℝ[3], v: ℝ[3]): ℝ[6]:
-    out: ℝ[6] = zeros(6)
-    out[0:3] = w
-    out[3:6] = v
+def join6(w: ℝ[n_space], v: ℝ[n_space]): ℝ[n_spatial]:
+    out: ℝ[n_spatial] = zeros(n_spatial)
+    out[0:n_space] = w
+    out[n_space:n_spatial] = v
     return out
 
-def block6(A: ℝ[3, 3], B: ℝ[3, 3], C: ℝ[3, 3], D: ℝ[3, 3]): ℝ[6, 6]:
-    out: ℝ[6, 6] = zeros(6, 6)
-    out[0:3, 0:3] = A
-    out[0:3, 3:6] = B
-    out[3:6, 0:3] = C
-    out[3:6, 3:6] = D
+def block6(A: ℝ[n_space, n_space], B: ℝ[n_space, n_space], C: ℝ[n_space, n_space], D: ℝ[n_space, n_space]): ℝ[n_spatial, n_spatial]:
+    out: ℝ[n_spatial, n_spatial] = zeros(n_spatial, n_spatial)
+    out[0:n_space, 0:n_space] = A
+    out[0:n_space, n_space:n_spatial] = B
+    out[n_space:n_spatial, 0:n_space] = C
+    out[n_space:n_spatial, n_space:n_spatial] = D
     return out
 
-def X_motion(E: ℝ[3, 3], r: ℝ[3]): ℝ[6, 6]:
-    Et: ℝ[3, 3] = Eᵀ
-    return block6(Et, Z3, Z3 - Et @ skew(r), Et)
+def X_motion(E: ℝ[n_space, n_space], r: ℝ[n_space]): ℝ[n_spatial, n_spatial]:
+    return block6(Eᵀ, Z3, Z3 - Eᵀ @ skew(r), Eᵀ)
 
-def spatial_inertia(m: ℝ, c: ℝ[3], Ic: ℝ[3, 3]): ℝ[6, 6]:
-    C: ℝ[3, 3] = skew(c)
-    Ct: ℝ[3, 3] = Cᵀ
-    Id: ℝ[3, 3] = I3
-    return block6(Ic + m * (C @ Ct), m * C, m * Ct, m * Id)
+def spatial_inertia(m: ℝ, c: ℝ[n_space], Ic: ℝ[n_space, n_space], Id: ℝ[n_space, n_space]): ℝ[n_spatial, n_spatial]:
+    C: ℝ[n_space, n_space] = skew(c)
+    return block6(Ic + m * (C @ Cᵀ), m * C, m * Cᵀ, m * Id)
 
-def crm(v: ℝ[6]): ℝ[6, 6]:
-    return block6(skew(v[0:3]), Z3, skew(v[3:6]), skew(v[0:3]))
+def crm(v: ℝ[n_spatial]): ℝ[n_spatial, n_spatial]:
+    return block6(skew(v[0:n_space]), Z3, skew(v[n_space:n_spatial]), skew(v[0:n_space]))
 
-def crf(v: ℝ[6]): ℝ[6, 6]:
-    Vm: ℝ[6, 6] = crm(v)
+def crf(v: ℝ[n_spatial]): ℝ[n_spatial, n_spatial]:
+    Vm: ℝ[n_spatial, n_spatial] = crm(v)
     return Vmᵀ
 
 parent: ℝ[n_joints] = [-1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0]
 jt: ℝ[n_joints] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
-axis: ℝ[n_joints, 3] = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]
-xyz: ℝ[n_joints, 3] = [[0.0, 0.0, 0.333], [0.0, 0.0, 0.0], [0.0, -0.316, 0.0], [0.0825, 0.0, 0.0], [-0.0825, 0.384, 0.0], [0.0, 0.0, 0.0], [0.088, 0.0, 0.0], [0.0, 0.0, 0.0584], [0.0, 0.0, 0.0584]]
-rpy: ℝ[n_joints, 3] = [[0.0, 0.0, 0.0], [-1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [-1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+axis: ℝ[n_joints, n_space] = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]
+xyz: ℝ[n_joints, n_space] = [[0.0, 0.0, 0.333], [0.0, 0.0, 0.0], [0.0, -0.316, 0.0], [0.0825, 0.0, 0.0], [-0.0825, 0.384, 0.0], [0.0, 0.0, 0.0], [0.088, 0.0, 0.0], [0.0, 0.0, 0.0584], [0.0, 0.0, 0.0584]]
+rpy: ℝ[n_joints, n_space] = [[0.0, 0.0, 0.0], [-1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [-1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [1.57079632679, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
 mass: ℝ[n_joints] = [2.7, 2.73, 2.04, 2.08, 3.0, 1.3, 0.2, 3.0, 3.0]
-com: ℝ[n_joints, 3] = [[0.0, -0.04, -0.05], [0.0, -0.04, 0.06], [0.01, 0.01, -0.05], [-0.03, 0.03, 0.02], [0.0, 0.04, -0.12], [0.04, 0.0, 0.0], [0.0, 0.0, 0.08], [0.0, 0.01, 0.02], [0.0, -0.01, 0.02]]
+com: ℝ[n_joints, n_space] = [[0.0, -0.04, -0.05], [0.0, -0.04, 0.06], [0.01, 0.01, -0.05], [-0.03, 0.03, 0.02], [0.0, 0.04, -0.12], [0.04, 0.0, 0.0], [0.0, 0.0, 0.08], [0.0, 0.01, 0.02], [0.0, -0.01, 0.02]]
 Ic_urdf, hand_body: ℝ = 0.1, 6.0
-fx_xyz, fx_rpy: ℝ[2, 3] = [[0.0, 0.0, 0.107], [0.0, 0.0, 0.0]], [[0.0, 0.0, 0.0], [0.0, 0.0, -0.785398163397]]
-gt_xyz, gt_rpy, hand_com, zero_com: ℝ[3] = [0.0, 0.0, 0.105], [0.0, 0.0, 0.0], [0.0, 0.0, 0.04], [0.0, 0.0, 0.0]
+fx_xyz: ℝ[2, n_space] = [[0.0, 0.0, 0.107], [0.0, 0.0, 0.0]]
+fx_rpy: ℝ[2, n_space] = [[0.0, 0.0, 0.0], [0.0, 0.0, -0.785398163397]]
+gt_xyz: ℝ[n_space] = [0.0, 0.0, 0.105]
+gt_rpy: ℝ[n_space] = [0.0, 0.0, 0.0]
+hand_com: ℝ[n_space] = [0.0, 0.0, 0.04]
+zero_com: ℝ[n_space] = [0.0, 0.0, 0.0]
 hand_mass, zero_mass: ℝ = 0.81, 0.0
 
-E1: ℝ[3, 3] = rot_rpy(fx_rpy[0])
-Eh: ℝ[3, 3] = E1 @ rot_rpy(fx_rpy[1])
-rh: ℝ[3] = fx_xyz[0] + mv3(E1, fx_xyz[1])
-Eg: ℝ[3, 3] = Eh @ rot_rpy(gt_rpy)
-rg: ℝ[3] = rh + mv3(Eh, gt_xyz)
-ET: ℝ[n_joints, 3, 3] = for i:ℕ(n_joints) → rot_rpy(rpy[i])
-rT: ℝ[n_joints, 3] = for i:ℕ(n_joints) → xyz[i]
+E1: ℝ[n_space, n_space] = rot_rpy(fx_rpy[0])
+Eh: ℝ[n_space, n_space] = E1 @ rot_rpy(fx_rpy[1])
+rh: ℝ[n_space] = fx_xyz[0] + mv3(E1, fx_xyz[1])
+Eg: ℝ[n_space, n_space] = Eh @ rot_rpy(gt_rpy)
+rg: ℝ[n_space] = rh + mv3(Eh, gt_xyz)
+ET: ℝ[n_joints, n_space, n_space] = for i:ℕ(n_joints) → rot_rpy(rpy[i])
+rT: ℝ[n_joints, n_space] = for i:ℕ(n_joints) → xyz[i]
 for f:ℕ(n_fingers):
     ET[fingers + f] = Eh @ ET[fingers + f]
     rT[fingers + f] = rh + mv3(Eh, xyz[fingers + f])
 
-def moved(m: ℝ, c: ℝ[3], E: ℝ[3, 3], r: ℝ[3]): ℝ[6, 6]:
-    X: ℝ[6, 6] = X_motion(E, r)
-    XT: ℝ[6, 6] = Xᵀ
-    return XT @ spatial_inertia(m, c, Ic_urdf * I3) @ X
+def moved(m: ℝ, c: ℝ[n_space], E: ℝ[n_space, n_space], r: ℝ[n_space]): ℝ[n_spatial, n_spatial]:
+    X: ℝ[n_spatial, n_spatial] = X_motion(E, r)
+    return Xᵀ @ spatial_inertia(m, c, Ic_urdf * I3, I3) @ X
 
-Is: ℝ[n_joints, 6, 6] = for i:ℕ(n_joints) → spatial_inertia(mass[i], com[i], Ic_urdf * I3) + δ(i, hand_body) * (moved(zero_mass, zero_com, E1, fx_xyz[0]) + moved(hand_mass, hand_com, Eh, rh) + moved(zero_mass, zero_com, Eg, rg))
+Is: ℝ[n_joints, n_spatial, n_spatial] = for i:ℕ(n_joints) → spatial_inertia(mass[i], com[i], Ic_urdf * I3, I3) + δ(i, hand_body) * (moved(zero_mass, zero_com, E1, fx_xyz[0]) + moved(hand_mass, hand_com, Eh, rh) + moved(zero_mass, zero_com, Eg, rg))
 
-def rot(F: ℝ[n_frames, 4, 3], k: ℕ): ℝ[3, 3]:
-    return for a:ℕ(3) → for b:ℕ(3) → F[k, a, b]
+def rot(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ): ℝ[n_space, n_space]:
+    return for a:ℕ(n_space) → for b:ℕ(n_space) → F[k, a, b]
 
-def org(F: ℝ[n_frames, 4, 3], k: ℕ): ℝ[3]:
-    return for b:ℕ(3) → F[k, 3, b]
+def org(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ): ℝ[n_space]:
+    return for b:ℕ(n_space) → F[k, n_space, b]
 
-class Panda(parent: ℝ[n_joints], jt: ℝ[n_joints], axis: ℝ[n_joints, 3], ET: ℝ[n_joints, 3, 3], rT: ℝ[n_joints, 3], Is: ℝ[n_joints, 6, 6]):
-    def joint_transform(q: ℝ[n_joints], j: ℕ) → ℝ[6, 6]:
-        E: ℝ[3, 3] = this.ET[j] @ rot_axis(this.axis[j], q[j] * (1.0 - this.jt[j]))
-        r: ℝ[3] = this.rT[j] + mv3(this.ET[j], this.axis[j] * (q[j] * this.jt[j]))
+class Panda(parent: ℝ[n_joints], jt: ℝ[n_joints], axis: ℝ[n_joints, n_space], ET: ℝ[n_joints, n_space, n_space], rT: ℝ[n_joints, n_space], Is: ℝ[n_joints, n_spatial, n_spatial]):
+    def joint_transform(q: ℝ[n_joints], j: ℕ) → ℝ[n_spatial, n_spatial]:
+        E: ℝ[n_space, n_space] = ET[j] @ rot_axis(axis[j], q[j] * (1.0 - jt[j]))
+        r: ℝ[n_space] = rT[j] + mv3(ET[j], axis[j] * (q[j] * jt[j]))
         return X_motion(E, r)
-    def joint_axis(j: ℕ) → ℝ[6]:
-        return join6(this.axis[j] * (1.0 - this.jt[j]), this.axis[j] * this.jt[j])
-    def q_ddot(q: ℝ[n_joints], q_dot: ℝ[n_joints], τ: ℝ[n_joints], gr: ℝ[3]) → ℝ[n_joints]:
-        X: ℝ[n_joints, 6, 6] = zeros(n_joints, 6, 6)
-        IA: ℝ[n_joints, 6, 6] = zeros(n_joints, 6, 6)
-        S: ℝ[n_joints, 6] = zeros(n_joints, 6)
-        cc: ℝ[n_joints, 6] = zeros(n_joints, 6)
-        v: ℝ[n_frames, 6] = zeros(n_frames, 6)
-        pA: ℝ[n_joints, 6] = zeros(n_joints, 6)
-        a: ℝ[n_frames, 6] = zeros(n_frames, 6)
-        z3: ℝ[3] = zeros(3)
+    def joint_axis(j: ℕ) → ℝ[n_spatial]:
+        return join6(axis[j] * (1.0 - jt[j]), axis[j] * jt[j])
+    def q_ddot(q: ℝ[n_joints], q_dot: ℝ[n_joints], τ: ℝ[n_joints], gr: ℝ[n_space]) → ℝ[n_joints]:
+        X: ℝ[n_joints, n_spatial, n_spatial] = zeros(n_joints, n_spatial, n_spatial)
+        IA: ℝ[n_joints, n_spatial, n_spatial] = zeros(n_joints, n_spatial, n_spatial)
+        S: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
+        cc: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
+        v: ℝ[n_frames, n_spatial] = zeros(n_frames, n_spatial)
+        pA: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
+        a: ℝ[n_frames, n_spatial] = zeros(n_frames, n_spatial)
+        z3: ℝ[n_space] = zeros(n_space)
         q_dd: ℝ[n_joints] = zeros(n_joints)
         for i:ℕ(n_joints):
-            Xi: ℝ[6, 6] = this.joint_transform(q, i)
-            Si: ℝ[6] = this.joint_axis(i)
-            vJ: ℝ[6] = q_dot[i] * Si
-            vi: ℝ[6] = mv6(Xi, v[this.parent[i]]) + vJ
+            Xi: ℝ[n_spatial, n_spatial] = joint_transform(q, i)
+            Si: ℝ[n_spatial] = joint_axis(i)
+            vJ: ℝ[n_spatial] = q_dot[i] * Si
+            vi: ℝ[n_spatial] = mv6(Xi, v[parent[i]]) + vJ
             X[i] = Xi
             S[i] = Si
             v = for k:ℕ(n_frames) → v[k] + δ(i, k) * vi
             cc[i] = mv6(crm(vi), vJ)
-            IA[i] = this.Is[i]
-            pA[i] = -mv6(crf(vi), mv6(this.Is[i], vi))
+            IA[i] = Is[i]
+            pA[i] = -mv6(crf(vi), mv6(Is[i], vi))
         for t:ℕ(n_joints):
             j: ℕ = n_joints - 1 - t
-            Uj: ℝ[6] = mv6(IA[j], S[j])
+            Uj: ℝ[n_spatial] = mv6(IA[j], S[j])
             dj: ℝ = S[j] @ Uj
             uj: ℝ = τ[j] - S[j] @ pA[j]
-            Ia: ℝ[6, 6] = IA[j] - (1.0 / dj) * (for r:ℕ(6) → for c:ℕ(6) → Uj[r] * Uj[c])
-            pa: ℝ[6] = pA[j] + mv6(Ia, cc[j]) + (uj / dj) * Uj
-            Xc: ℝ[6, 6] = X[j]
-            XcT: ℝ[6, 6] = Xcᵀ
-            IA = for k:ℕ(n_joints) → IA[k] + δ(this.parent[j], k) * (XcT @ Ia @ Xc)
-            pA = for k:ℕ(n_joints) → pA[k] + δ(this.parent[j], k) * mv6(XcT, pa)
+            Ia: ℝ[n_spatial, n_spatial] = IA[j] - (1.0 / dj) * (for r:ℕ(n_spatial) → for c:ℕ(n_spatial) → Uj[r] * Uj[c])
+            pa: ℝ[n_spatial] = pA[j] + mv6(Ia, cc[j]) + (uj / dj) * Uj
+            Xc: ℝ[n_spatial, n_spatial] = X[j]
+            IA = for k:ℕ(n_joints) → IA[k] + δ(parent[j], k) * (Xcᵀ @ Ia @ Xc)
+            pA = for k:ℕ(n_joints) → pA[k] + δ(parent[j], k) * mv6(Xcᵀ, pa)
         a[n_joints] = join6(z3, -gr)
         for i:ℕ(n_joints):
-            a1: ℝ[6] = mv6(X[i], a[this.parent[i]]) + cc[i]
-            Ui: ℝ[6] = mv6(IA[i], S[i])
+            a1: ℝ[n_spatial] = mv6(X[i], a[parent[i]]) + cc[i]
+            Ui: ℝ[n_spatial] = mv6(IA[i], S[i])
             qi: ℝ = (τ[i] - S[i] @ pA[i] - Ui @ a1) / (S[i] @ Ui)
             q_dd[i] = qi
             a = for k:ℕ(n_frames) → a[k] + δ(i, k) * (a1 + qi * S[i])
         return q_dd
-    def frames(q: ℝ[n_joints]) → ℝ[n_frames, 4, 3]:
-        F: ℝ[n_frames, 4, 3] = zeros(n_frames, 4, 3)
-        F[n_joints, 0:3] = I3
+    def frames(q: ℝ[n_joints]) → ℝ[n_frames, n_space + 1, n_space]:
+        F: ℝ[n_frames, n_space + 1, n_space] = zeros(n_frames, n_space + 1, n_space)
+        F[n_joints, 0:n_space] = I3
         for i:ℕ(n_joints):
-            Rp: ℝ[3, 3] = rot(F, this.parent[i])
-            Ri: ℝ[3, 3] = Rp @ this.ET[i] @ rot_axis(this.axis[i], q[i] * (1.0 - this.jt[i]))
-            ri: ℝ[3] = org(F, this.parent[i]) + mv3(Rp, this.rT[i] + mv3(this.ET[i], this.axis[i] * (q[i] * this.jt[i])))
-            F[i, 0:3] = Ri
-            F[i, 3] = ri
+            Rp: ℝ[n_space, n_space] = rot(F, parent[i])
+            Ri: ℝ[n_space, n_space] = Rp @ ET[i] @ rot_axis(axis[i], q[i] * (1.0 - jt[i]))
+            ri: ℝ[n_space] = org(F, parent[i]) + mv3(Rp, rT[i] + mv3(ET[i], axis[i] * (q[i] * jt[i])))
+            F[i, 0:n_space] = Ri
+            F[i, n_space] = ri
         return F
-    def point_jacobian(F: ℝ[n_frames, 4, 3], link: ℝ, c: ℝ[3]) → ℝ[n_joints, 3]:
-        Jc: ℝ[n_joints, 3] = zeros(n_joints, 3)
+    def point_jacobian(F: ℝ[n_frames, n_space + 1, n_space], link: ℝ, c: ℝ[n_space]) → ℝ[n_joints, n_space]:
+        Jc: ℝ[n_joints, n_space] = zeros(n_joints, n_space)
         k: ℝ = link
         for t:ℕ(n_joints):
             if k > -0.5:
-                zk: ℝ[3] = mv3(rot(F, k), this.axis[k])
-                col: ℝ[3] = (1.0 - this.jt[k]) * cross3(zk, c - org(F, k)) + this.jt[k] * zk
+                zk: ℝ[n_space] = mv3(rot(F, k), axis[k])
+                col: ℝ[n_space] = (1.0 - jt[k]) * cross3(zk, c - org(F, k)) + jt[k] * zk
                 Jc = for j:ℕ(n_joints) → Jc[j] + δ(k, j) * col
-                k = this.parent[k]
+                k = parent[k]
         return Jc
     def Minv(q: ℝ[n_joints], v: ℝ[n_joints]) → ℝ[n_joints]:
         z9: ℝ[n_joints] = zeros(n_joints)
-        z3: ℝ[3] = zeros(3)
-        s: ℝ = ∑(for i:ℕ(n_joints) → abs(v[i]))
+        z3: ℝ[n_space] = zeros(n_space)
+        s: ℝ = ∑(for i:ℕ(n_joints) → |v[i]|)
         res: ℝ[n_joints] = zeros(n_joints)
         if s > 0.0:
-            res = this.q_ddot(q, z9, v, z3)
+            res = q_ddot(q, z9, v, z3)
         return res
 panda: Panda = Panda(parent, jt, axis, ET, rT, Is)
 
 r_ball: ℝ, m_ball: ℝ, I_ball: ℝ = 0.01, 0.05, 1.0
-box_h: ℝ[3] = [0.01, 0.01, 0.05]
+box_h: ℝ[n_space] = [0.01, 0.01, 0.05]
 μ: ℝ, erp: ℝ, cfm: ℝ, slide_tol: ℝ = 2.0, 0.01, 0.00001, 0.0001
 n_sweeps: ℕ = 50
 normal_cap: ℝ, joint_limit: ℝ = 1000.0, 0.1
@@ -199,37 +202,36 @@ clampable: ℝ[n_joints] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
 def clipv(x: ℝ, h: ℝ): ℝ:
     return (abs(x + h) - abs(x - h)) / 2.0
 
-def box_contact(F: ℝ[n_frames, 4, 3], k: ℕ, pb: ℝ[3]): ℝ[n_cd]:
-    Rm: ℝ[3, 3] = rot(F, k)
-    Rt: ℝ[3, 3] = Rmᵀ
-    c: ℝ[3] = org(F, k)
-    rel: ℝ[3] = mv3(Rt, pb - c)
-    cp: ℝ[3] = for i:ℕ(3) → clipv(rel[i], box_h[i])
-    diff: ℝ[3] = rel - cp
+def box_contact(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ, pb: ℝ[n_space]): ℝ[n_cd]:
+    Rm: ℝ[n_space, n_space] = rot(F, k)
+    c: ℝ[n_space] = org(F, k)
+    rel: ℝ[n_space] = mv3(Rmᵀ, pb - c)
+    cp: ℝ[n_space] = for i:ℕ(n_space) → clipv(rel[i], box_h[i])
+    diff: ℝ[n_space] = rel - cp
     ln: ℝ = sqrt((diff @ diff))
-    Rd: ℝ[3] = mv3(Rm, diff)
-    nbx: ℝ[3] = -Rd / ln
-    pa: ℝ[3] = mv3(Rm, cp) + c
+    Rd: ℝ[n_space] = mv3(Rm, diff)
+    nbx: ℝ[n_space] = -Rd / ln
+    pa: ℝ[n_space] = mv3(Rm, cp) + c
     dist: ℝ = ln - r_ball
-    pbw: ℝ[3] = pa - dist * nbx
+    pbw: ℝ[n_space] = pa - dist * nbx
     out: ℝ[n_cd] = zeros(n_cd)
     out[0] = dist
-    out[1:4] = nbx
-    out[4:7] = pa
-    out[7:10] = pbw
+    out[1:1 + n_space] = nbx
+    out[1 + n_space:1 + 2 * n_space] = pa
+    out[1 + 2 * n_space:n_cd] = pbw
     return out
 
-def friction_dir(nb: ℝ[3], lat: ℝ[3], ll: ℝ, tol: ℝ): ℝ[3]:
-    fr: ℝ[3] = for i:ℕ(3) → lat[i] / (ll + eps_dir)
+def friction_dir(nb: ℝ[n_space], lat: ℝ[n_space], ll: ℝ, tol: ℝ): ℝ[n_space]:
+    fr: ℝ[n_space] = for i:ℕ(n_space) → lat[i] / (ll + eps_dir)
     if ll < tol:
         if nb[2] * nb[2] > 0.5:
             a: ℝ = nb[1] * nb[1] + nb[2] * nb[2]
             kk: ℝ = 1.0 / sqrt(a)
-            fr = for i:ℕ(3) → δ(i, 1) * (-nb[2] * kk) + δ(i, 2) * (nb[1] * kk)
+            fr = for i:ℕ(n_space) → δ(i, 1) * (-nb[2] * kk) + δ(i, 2) * (nb[1] * kk)
         else:
             a2: ℝ = nb[0] * nb[0] + nb[1] * nb[1]
             k2: ℝ = 1.0 / sqrt(a2)
-            fr = for i:ℕ(3) → δ(i, 0) * (-nb[1] * k2) + δ(i, 1) * (nb[0] * k2)
+            fr = for i:ℕ(n_space) → δ(i, 0) * (-nb[1] * k2) + δ(i, 1) * (nb[0] * k2)
     return fr
 
 def pgs(A: ℝ[n_rows, n_rows], b: ℝ[n_rows]): ℝ[n_rows]:
@@ -259,34 +261,34 @@ def delassus(ra: ℝ[n_rows, n_joints], rb: ℝ[n_rows, n_ball], W: ℝ[n_rows, 
     return for r:ℕ(n_rows) → for s:ℕ(n_rows) → ∑(for j:ℕ(n_joints) → ra[r, j] * W[s, j]) + ∑(for j:ℕ(n_ball) → rb[r, j] * Mb_inv[j] * rb[s, j]) + cfm * δ(r, s)
 
 n_h: ℕ = 6
-target: ℝ[3] = [0.2679, 0.2135, 0.6616]
+target: ℝ[n_space] = [0.2679, 0.2135, 0.6616]
 
 class Throw(arm: Panda):
-    def contact_rows(F: ℝ[n_frames, 4, 3], link: ℕ, cd: ℝ[n_cd], qd: ℝ[n_joints], pb: ℝ[3], vb: ℝ[3], wb: ℝ[3]) → ℝ[2, n_cols]:
+    def contact_rows(F: ℝ[n_frames, n_space + 1, n_space], link: ℕ, cd: ℝ[n_cd], qd: ℝ[n_joints], pb: ℝ[n_space], vb: ℝ[n_space], wb: ℝ[n_space]) → ℝ[2, n_cols]:
         out: ℝ[2, n_cols] = zeros(2, n_cols)
         if cd[0] < 0.0:
-            nb: ℝ[3] = cd[1:4]
-            Jc: ℝ[n_joints, 3] = this.arm.point_jacobian(F, link, cd[4:7])
-            va: ℝ[3] = for a:ℕ(3) → ∑(for j:ℕ(n_joints) → Jc[j, a] * qd[j])
-            rb: ℝ[3] = cd[7:10] - pb
-            rel: ℝ[3] = va - vb - cross3(wb, rb)
+            nb: ℝ[n_space] = cd[1:1 + n_space]
+            Jc: ℝ[n_joints, n_space] = arm.point_jacobian(F, link, cd[1 + n_space:1 + 2 * n_space])
+            va: ℝ[n_space] = for a:ℕ(n_space) → ∑(for j:ℕ(n_joints) → Jc[j, a] * qd[j])
+            rb: ℝ[n_space] = cd[1 + 2 * n_space:n_cd] - pb
+            rel: ℝ[n_space] = va - vb - cross3(wb, rb)
             nrv: ℝ = (nb @ rel)
-            lat: ℝ[3] = rel - nrv * nb
-            fr: ℝ[3] = friction_dir(nb, lat, sqrt((lat @ lat) + eps_len), slide_tol)
+            lat: ℝ[n_space] = rel - nrv * nb
+            fr: ℝ[n_space] = friction_dir(nb, lat, sqrt((lat @ lat) + eps_len), slide_tol)
             b_n: ℝ = -nrv - erp * cd[0] / Δt
             b_f: ℝ = -(fr @ rel)
-            out[0, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(3) → Jc[j, a] * nb[a])
-            out[1, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(3) → Jc[j, a] * fr[a])
-            out[0, n_joints:n_joints + 3] = cross3(rb, nb)
-            out[0, n_joints + 3:n_joints + n_ball] = nb
-            out[1, n_joints:n_joints + 3] = cross3(rb, fr)
-            out[1, n_joints + 3:n_joints + n_ball] = fr
+            out[0, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(n_space) → Jc[j, a] * nb[a])
+            out[1, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(n_space) → Jc[j, a] * fr[a])
+            out[0, n_joints:n_joints + n_space] = cross3(rb, nb)
+            out[0, n_joints + n_space:n_joints + n_ball] = nb
+            out[1, n_joints:n_joints + n_space] = cross3(rb, fr)
+            out[1, n_joints + n_space:n_joints + n_ball] = fr
             out[0, n_cols - 1] = b_n
             out[1, n_cols - 1] = b_f
         return out
-    def contact_delta(q: ℝ[n_joints], qd: ℝ[n_joints], pb: ℝ[3], vb: ℝ[3], wb: ℝ[3]) → ℝ[n_joints + n_ball]:
+    def contact_delta(q: ℝ[n_joints], qd: ℝ[n_joints], pb: ℝ[n_space], vb: ℝ[n_space], wb: ℝ[n_space]) → ℝ[n_joints + n_ball]:
         res: ℝ[n_joints + n_ball] = zeros(n_joints + n_ball)
-        F: ℝ[n_frames, 4, 3] = this.arm.frames(q)
+        F: ℝ[n_frames, n_space + 1, n_space] = arm.frames(q)
         touching: ℝ = 0.0
         c: ℝ[n_fingers, n_cd] = zeros(n_fingers, n_cd)
         for f:ℕ(n_fingers):
@@ -298,14 +300,14 @@ class Throw(arm: Panda):
             rb: ℝ[n_rows, n_ball] = zeros(n_rows, n_ball)
             bv: ℝ[n_rows] = zeros(n_rows)
             for f:ℕ(n_fingers):
-                r: ℝ[2, n_cols] = this.contact_rows(F, fingers + f, c[f], qd, pb, vb, wb)
+                r: ℝ[2, n_cols] = contact_rows(F, fingers + f, c[f], qd, pb, vb, wb)
                 ra[f] = r[0, 0:n_joints]
                 ra[n_fingers + f] = r[1, 0:n_joints]
                 rb[f] = r[0, n_joints:n_cols - 1]
                 rb[n_fingers + f] = r[1, n_joints:n_cols - 1]
                 bv[f] = r[0, n_cols - 1]
                 bv[n_fingers + f] = r[1, n_cols - 1]
-            W: ℝ[n_rows, n_joints] = for r:ℕ(n_rows) → this.arm.Minv(q, ra[r])
+            W: ℝ[n_rows, n_joints] = for r:ℕ(n_rows) → arm.Minv(q, ra[r])
             A: ℝ[n_rows, n_rows] = delassus(ra, rb, W)
             x: ℝ[n_rows] = pgs(A, bv)
             cf: ℝ[n_rows] = zeros(n_rows)
@@ -317,32 +319,32 @@ class Throw(arm: Panda):
     def step(z: ℝ[n_z], τ: ℝ[n_joints]) → ℝ[n_z]:
         q: ℝ[n_joints] = z[0:n_joints]
         q_dot: ℝ[n_joints] = z[n_joints:z_ball]
-        p: ℝ[3] = z[z_ball:z_ball + 3]
-        v: ℝ[3] = z[z_ball + 3:z_ball + 6]
-        ω: ℝ[3] = z[z_ball + 6:z_ball + 9]
-        gv: ℝ[3] = g
-        q_dot_free: ℝ[n_joints] = q_dot + Δt * this.arm.q_ddot(q, q_dot, τ, gv)
-        v_free: ℝ[3] = v + Δt * g
-        dl: ℝ[n_joints + n_ball] = this.contact_delta(q, q_dot_free, p, v_free, ω)
+        p: ℝ[n_space] = z[z_ball:z_ball + n_space]
+        v: ℝ[n_space] = z[z_ball + n_space:z_ball + 2 * n_space]
+        ω: ℝ[n_space] = z[z_ball + 2 * n_space:z_ball + 3 * n_space]
+        gv: ℝ[n_space] = g
+        q_dot_free: ℝ[n_joints] = q_dot + Δt * arm.q_ddot(q, q_dot, τ, gv)
+        v_free: ℝ[n_space] = v + Δt * g
+        dl: ℝ[n_joints + n_ball] = contact_delta(q, q_dot_free, p, v_free, ω)
         q_dot_new: ℝ[n_joints] = q_dot_free + dl[0:n_joints]
-        v_new: ℝ[3] = v_free + dl[n_joints + 3:n_joints + 6]
+        v_new: ℝ[n_space] = v_free + dl[n_joints + n_space:n_joints + n_ball]
         q_new: ℝ[n_joints] = q + Δt * q_dot_new
         z_new: ℝ[n_z] = zeros(n_z)
         z_new[0:n_joints] = for i:ℕ(n_joints) → q_new[i] + clampable[i] * (clipv(q_new[i], joint_limit) - q_new[i])
         z_new[n_joints:z_ball] = q_dot_new
-        z_new[z_ball:z_ball + 3] = p + Δt * v_new
-        z_new[z_ball + 3:z_ball + 6] = v_new
-        z_new[z_ball + 6:z_ball + 9] = ω + dl[n_joints:n_joints + 3]
+        z_new[z_ball:z_ball + n_space] = p + Δt * v_new
+        z_new[z_ball + n_space:z_ball + 2 * n_space] = v_new
+        z_new[z_ball + 2 * n_space:z_ball + 3 * n_space] = ω + dl[n_joints:n_joints + n_space]
         return z_new
-    def end_position(z: ℝ[n_z]) → ℝ[3]:
-        return z[z_ball:z_ball + 3]
+    def end_position(z: ℝ[n_z]) → ℝ[n_space]:
+        return z[z_ball:z_ball + n_space]
     def loss(z: ℝ[n_z]) → ℝ:
-        d: ℝ[3] = this.end_position(z) - target
+        d: ℝ[n_space] = end_position(z) - target
         return sqrt((d @ d) / 3.0)
     def rollout(z0: ℝ[n_z], T: ℝ[n_h, n_joints]) → ℝ[n_z]:
         z: ℝ[n_z] = z0
         for k:ℕ(n_h):
-            z = this.step(z, T[k])
+            z = step(z, T[k])
         return z
 sim: Throw = Throw(panda)
 
@@ -351,8 +353,8 @@ epochs: ℕ = 3
 
 z0: ℝ[n_z] = zeros(n_z)
 z0[0:n_joints] = q_0
-z0[z_ball:z_ball + 3] = p_0
-F0: ℝ[n_frames, 4, 3] = panda.frames(q_0)
+z0[z_ball:z_ball + n_space] = p_0
+F0: ℝ[n_frames, n_space + 1, n_space] = panda.frames(q_0)
 print(org(F0, 6))
 c_1: ℝ[n_cd] = box_contact(F0, fingers, p_0)
 c_2: ℝ[n_cd] = box_contact(F0, fingers + 1, p_0)
