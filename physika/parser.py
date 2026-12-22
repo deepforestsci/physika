@@ -1560,7 +1560,16 @@ def p_args_multi(p):
 
 def p_error(p):
     if p:
-        raise SyntaxError(f"Syntax error at '{p.value}'")
+        # Layout tokens carry counts as values (NEWLINE -> 1, INDENT -> its
+        # width), so name the token type for those instead of the value.
+        # INDENT/DEDENT take the line number of the NEWLINE before them;
+        # the line they belong to is the next one.
+        if p.type == "NEWLINE":
+            raise SyntaxError(f"Syntax error at NEWLINE (line {p.lineno})")
+        if p.type in ("INDENT", "DEDENT"):
+            raise SyntaxError(
+                f"Syntax error at {p.type} (line {p.lineno + 1})")
+        raise SyntaxError(f"Syntax error at '{p.value}' (line {p.lineno})")
     else:
         raise SyntaxError("Syntax error at EOF")
 
