@@ -157,6 +157,13 @@ def t_SUPERSCRIPT(t):
 def t_NEWLINE(t):
     r"\n[ \t]*"
     t.lexer.lineno += 1
+    # As in Python, a line that is blank or holds only a comment is not a
+    # logical line: drop its NEWLINE so it neither ends a statement nor
+    # changes indentation. The newline before end of input is kept, so the
+    # last statement is still terminated.
+    data, pos = t.lexer.lexdata, t.lexer.lexpos
+    if pos < len(data) and data[pos] in "\n\r#":
+        return None
     # Count leading spaces/tabs on next line (tabs = 4 spaces)
     indent_str = t.value[1:]  # Skip the newline itself
     indent = sum(4 if c == '\t' else 1 for c in indent_str)
