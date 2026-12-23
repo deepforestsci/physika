@@ -17,9 +17,9 @@ r, n: ℝ = 2.0, 3.0
 
 
 # Numeric superscripts
-square_r = r²
-cube_r = r³
-fourth_r = r⁴
+square_r: ℝ = r²
+cube_r: ℝ = r³
+fourth_r: ℝ = r⁴
 
 
 print(square_r)
@@ -29,9 +29,9 @@ print(fourth_r)
 
 # use variable as superscript
 
-power_n = rⁿ
-next_power = rⁿ⁺¹
-previous_power = rⁿ⁻¹
+power_n: ℝ = rⁿ
+next_power: ℝ = rⁿ⁺¹
+previous_power: ℝ = rⁿ⁻¹
 
 print(power_n)
 print(next_power)
@@ -40,7 +40,7 @@ print(previous_power)
 
 # use decimal in superscript
 
-r_2_2: R = r²˙²
+r_2_2: ℝ = r²˙²
 print(r_2_2)
 
 
@@ -48,12 +48,12 @@ print(r_2_2)
 # Function level
 # -------------------------
 
-def kinetic_energy(m: R, v: R): R:
+def kinetic_energy(m: ℝ, v: ℝ): ℝ:
     return 0.5 * m * v²
 
 
-m, v: R = 1.0, 1.0
-ki: R = kinetic_energy(m, v)
+m, v: ℝ = 1.0, 1.0
+ki: ℝ = kinetic_energy(m, v)
 print(ki)
 
 
@@ -61,13 +61,13 @@ print(ki)
 # Class level
 # -------------------------
 
-class Rectangle(length: R, width: R):
-    def diagonal() -> R:
+class Rectangle(length: ℝ, width: ℝ):
+    def diagonal() → R:
         return sqrt(this.length² + this.width²)
 
 
 rectangle: Rectangle = Rectangle(3.0, 4.0)
-rectangle_diagonal = rectangle.diagonal()
+rectangle_diagonal: ℝ = rectangle.diagonal()
 print(rectangle_diagonal)
 
 
@@ -76,10 +76,10 @@ print(rectangle_diagonal)
 # differentiability
 # -------------------------
 
-def f(x: R): R:
+def f(x: ℝ): ℝ:
     return x²
 
-grad_value: R = grad(f, 2.0)
+grad_value: ℝ = ∇(f, 2.0)
 print(grad_value)
 
 
