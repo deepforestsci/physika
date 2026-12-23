@@ -164,6 +164,13 @@ class TestHMTypes:
         t = TTensor(((2, "invariant"), (3, "invariant"), (4, "invariant")))
         assert repr(t) == "ℝ[2,3,4]"
 
+        # Complex tensors
+        c1 = TTensor(((3, "invariant"), (4, "invariant")), "ℂ")
+        c3 = TTensor(((3, "invariant"), ), "ℂ")
+        assert repr(c1) == "ℂ[3,4]"
+        assert repr(c3) == "ℂ[3]"
+        assert c1.dtype == "ℂ"
+
     def test_TList(self):
         """
         TLists are identified by the types of their elements. The current
@@ -344,6 +351,8 @@ class TestSubstitution:
         assert s.apply(T_REAL) == T_REAL
         assert s.apply(TTensor(((3, "invariant"), ))) == TTensor(
             ((3, "invariant"), ))
+        assert s.apply(TTensor(((3, "invariant"), ), "ℂ")) == TTensor(
+            ((3, "invariant"), ), "ℂ")
         assert s.apply(TFunc((TScalar("ℝ"), ), TScalar("ℝ"))) == TFunc(
             (TScalar("ℝ"), ), TScalar("ℝ"))
 
