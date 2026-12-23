@@ -111,12 +111,12 @@ x = linspace((-200), 200, Nx)
 ℏ = 1.0
 mass = 1.0
 cfl_factor = 0.2
-dt = ((cfl_factor * ((mass * Δx) ** 2)) / ℏ)
+dt = ((cfl_factor * (mass * (Δx ** 2))) / ℏ)
 t_final = 100.0
 x0 = (-50.0)
 k0 = 2.0
 σ = 10.0
-ψ0 = ((((1 / (σ * torch.sqrt(3.14 if isinstance(3.14, torch.Tensor) else torch.tensor(float(3.14))))) ** 0.5) * torch.exp(((1j * k0) * x) if isinstance(((1j * k0) * x), torch.Tensor) else torch.tensor(float(((1j * k0) * x))))) * torch.exp(((-((x - x0) ** 2)) / ((2 * σ) ** 2)) if isinstance(((-((x - x0) ** 2)) / ((2 * σ) ** 2)), torch.Tensor) else torch.tensor(float(((-((x - x0) ** 2)) / ((2 * σ) ** 2))))))
+ψ0 = ((((1 / (σ * torch.sqrt(3.14 if isinstance(3.14, torch.Tensor) else torch.tensor(float(3.14))))) ** 0.5) * torch.exp(((1j * k0) * x) if isinstance(((1j * k0) * x), torch.Tensor) else torch.tensor(float(((1j * k0) * x))))) * torch.exp(((-((x - x0) ** 2)) / (2 * (σ ** 2))) if isinstance(((-((x - x0) ** 2)) / (2 * (σ ** 2))), torch.Tensor) else torch.tensor(float(((-((x - x0) ** 2)) / (2 * (σ ** 2)))))))
 V = make_potential(1.8)
 true_values = solver(V)
 guess_barrier_height = torch.tensor(6.0, requires_grad=True)
