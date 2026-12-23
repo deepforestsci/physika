@@ -1,0 +1,23 @@
+# ----------------------------------------------------------------
+# Optimizers
+#
+# adam takes one Adam step on a scalar parameter. Keep m, v and t
+# between calls (start with m = 0.0, v = 0.0, t = 1.0) and pass
+# them back in on the next step.
+#
+# returns [new parameter, new m, new v, t + 1]
+#
+# Usage:
+#   from std.optimizers import adam
+# ----------------------------------------------------------------
+
+def adam(α: ℝ, g: ℝ, m: ℝ, v: ℝ, t: ℝ, lr: ℝ) : ℝ[4]:
+    β1: ℝ = 0.9
+    β2: ℝ = 0.999
+    ε: ℝ = 1e-8
+    m_new: ℝ = β1 * m + (1.0 - β1) * g
+    v_new: ℝ = β2 * v + (1.0 - β2) * g**2
+    m_hat: ℝ = m_new / (1.0 - β1**t)
+    v_hat: ℝ = v_new / (1.0 - β2**t)
+    α_new: ℝ = α - lr * m_hat / (sqrt(v_hat) + ε)
+    return [α_new, m_new, v_new, t + 1.0]
