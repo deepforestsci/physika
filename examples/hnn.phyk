@@ -38,7 +38,7 @@ def get_1d_array_length(x: ℝ[m]): ℝ:
 # Activation Function
 # ------------------------------------------------------------
 def tanh(x: ℝ): ℝ:
-    (exp(x) - exp(0.0 - x)) / (exp(x) + exp(0.0 - x))
+    (exp(x) - exp(-x)) / (exp(x) + exp(-x))
 
 # ------------------------------------------------------------
 # Hamiltonian Network with MSE loss (mean square error)
