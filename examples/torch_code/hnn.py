@@ -21,7 +21,7 @@ def get_1d_array_length(x):
     return total
 
 def tanh(x):
-    return ((torch.exp(x if isinstance(x, torch.Tensor) else torch.tensor(float(x))) - torch.exp((0.0 - x) if isinstance((0.0 - x), torch.Tensor) else torch.tensor(float((0.0 - x))))) / (torch.exp(x if isinstance(x, torch.Tensor) else torch.tensor(float(x))) + torch.exp((0.0 - x) if isinstance((0.0 - x), torch.Tensor) else torch.tensor(float((0.0 - x))))))
+    return ((torch.exp(x if isinstance(x, torch.Tensor) else torch.tensor(float(x))) - torch.exp((-x) if isinstance((-x), torch.Tensor) else torch.tensor(float((-x))))) / (torch.exp(x if isinstance(x, torch.Tensor) else torch.tensor(float(x))) + torch.exp((-x) if isinstance((-x), torch.Tensor) else torch.tensor(float((-x))))))
 
 def loss(pred, true, N=None):
     if N is None:

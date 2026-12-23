@@ -12,7 +12,7 @@ from tests.conftest import exec_phyk, capture_output, type_errors
 import torch
 from tests.test_codegen import parse_source_to_ast
 from physika.codegen import from_ast_to_torch
-from tests.conftest import cic_errors
+from tests.conftest import cic_errors, run_phyk
 
 
 def make_method(name="ke", params=None, body=None, statements=None):
@@ -850,3 +850,26 @@ class TestnnModuleList:
             "if all(isinstance(i, (int, float, torch.Tensor)) for i in layers) "  # noqa
             "else list(layers)")
         assert expected in pytorch_code
+
+
+class TestClassImplicitReturn:
+    """
+    Tests for `p_class_method_return_single` parser rule.
+    """
+
+    def test_p_class_method_return_single(self):
+        # Test for p_class_method_return_single
+        src = ("class Particle:\n"
+               "    mass, velocity: ℝ\n"
+               "    def kinetic_energy(): ℝ:\n"
+               "        speed: ℝ = velocity ** 2\n"
+               "        0.5 * mass * speed\n"
+               "    def momentum(): ℝ:\n"
+               "        this.mass * velocity\n"
+               "\n"
+               "a: Particle = Particle(1.0, 1.0)\n"
+               "kinetic_energy_results: ℝ = a.kinetic_energy()\n"
+               "momentum_results: ℝ = a.momentum()\n")
+        namespace = run_phyk(src)
+        assert namespace["kinetic_energy_results"] == 0.5
+        assert namespace["momentum_results"] == 1.0
