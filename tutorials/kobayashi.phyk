@@ -1,0 +1,139 @@
+# ============================================================================
+# Dendritic solidification with the 2D Kobayashi phase-field model
+# ============================================================================
+# Forward problem : grow a four-fold dendrite from a small solid seed in an
+#                   undercooled melt, and check that enthalpy is conserved.
+# Inverse problem : recover the anisotropy strength δ from the final fields,
+#                   by differentiating through the whole solver.
+#
+# p is the phase field (0 = liquid, 1 = solid) and T is the temperature.
+# ============================================================================
+
+def laplacian(u: ℝ[m, n], dx: ℝ): ℝ[m, n]:
+    s: ℝ[m, n] = roll(u, 1, 0) + roll(u, -1, 0) + roll(u, 1, 1) + roll(u, -1, 1)
+    return (s - 4.0 * u) / dx**2
+
+# m(T) = (α/π) arctan(γ (Te - T)), with arctan(z) written as atan2(z, 1).
+def undercooling_drive(T: ℝ[m, n], Te: ℝ, α: ℝ, γ: ℝ, π: ℝ): ℝ[m, n]:
+    one: ℝ[m, n] = 0.0 * T + 1.0
+    angle: ℝ[m, n] = atan2(γ * (Te - T), one)
+    return (α / π) * angle
+
+# Flux J for ε(θ) = ε_bar (1 + δ cos 4θ). cos 4θ and sin 4θ are polynomials
+# in the gradient (px, py), so θ itself is never needed.
+def anisotropic_flux(px: ℝ[m, n], py: ℝ[m, n], ε_bar: ℝ, δ: ℝ): ℝ[2, m, n]:
+    px2: ℝ[m, n] = px * px
+    py2: ℝ[m, n] = py * py
+    r4: ℝ[m, n] = (px2 + py2)**2 + 1e-12    # 1e-12 avoids 0/0 where p is flat
+    cos4: ℝ[m, n] = (px2**2 - 6.0 * px2 * py2 + py2**2) / r4
+    sin4: ℝ[m, n] = 4.0 * px * py * (px2 - py2) / r4
+    ε: ℝ[m, n] = ε_bar * (1.0 + δ * cos4)
+    dε: ℝ[m, n] = -4.0 * ε_bar * δ * sin4
+    Jx: ℝ[m, n] = ε**2 * px - ε * dε * py
+    Jy: ℝ[m, n] = ε**2 * py + ε * dε * px
+    return [Jx, Jy]
+
+dx: ℝ = 0.025           # grid spacing
+dt: ℝ = 1.2e-4          # time step
+τ: ℝ = 0.0003           # relaxation time of p
+ε_bar: ℝ = 0.01         # mean interface parameter
+K: ℝ = 1.6              # latent heat
+Te: ℝ = 1.0             # melting temperature
+α: ℝ = 0.9              # strength of the undercooling drive
+γ: ℝ = 10.0             # steepness of the undercooling drive
+π: ℝ = 3.141592653589793
+noise_amp: ℝ = 0.08     # noise amplitude a
+
+r0: ℝ = 0.08                            # seed radius
+w0: ℝ = 1.4142135623730951 * ε_bar      # seed interface width, √2 ε_bar
+
+def initial_state(Nx: ℕ, dx: ℝ, r0: ℝ, w0: ℝ): ℝ[2, Nx, Nx]:
+    center: ℝ = 0.5 * Nx * dx
+    x: ℝ[Nx] = for k: ℕ(Nx) → (k + 0.5) * dx
+    dx_sq: ℝ[Nx] = (x - center)**2
+    p0: ℝ[Nx, Nx] = for k: ℕ(Nx) → 1.0 / (1.0 + exp((sqrt(dx_sq[k] + dx_sq) - r0) / w0))
+    T0: ℝ[Nx, Nx] = 0.0 * p0
+    return [p0, T0]
+
+def kobayashi_step(state: ℝ[2, m, n], χ: ℝ[m, n], δ: ℝ, K: ℝ, noise_amp: ℝ): ℝ[2, m, n]:
+    p: ℝ[m, n] = state[0]
+    T: ℝ[m, n] = state[1]
+    p_xp: ℝ[m, n] = roll(p, -1, 0)
+    p_xm: ℝ[m, n] = roll(p, 1, 0)
+    p_yp: ℝ[m, n] = roll(p, -1, 1)
+    p_ym: ℝ[m, n] = roll(p, 1, 1)
+    # Central differences at cell centres.
+    dpx_c: ℝ[m, n] = (p_xp - p_xm) / (2.0 * dx)
+    dpy_c: ℝ[m, n] = (p_yp - p_ym) / (2.0 * dx)
+    # Gradient on the x-faces (i+1/2, j) and the y-faces (i, j+1/2).
+    px_xf: ℝ[m, n] = (p_xp - p) / dx
+    py_xf: ℝ[m, n] = 0.5 * (dpy_c + roll(dpy_c, -1, 0))
+    px_yf: ℝ[m, n] = 0.5 * (dpx_c + roll(dpx_c, -1, 1))
+    py_yf: ℝ[m, n] = (p_yp - p) / dx
+    flux_xf: ℝ[2, m, n] = anisotropic_flux(px_xf, py_xf, ε_bar, δ)
+    flux_yf: ℝ[2, m, n] = anisotropic_flux(px_yf, py_yf, ε_bar, δ)
+    Jx: ℝ[m, n] = flux_xf[0]
+    Jy: ℝ[m, n] = flux_yf[1]
+    div_J: ℝ[m, n] = (Jx - roll(Jx, 1, 0) + Jy - roll(Jy, 1, 1)) / dx
+    # Forward Euler update of p, then of T with the latent heat K dp.
+    drive: ℝ[m, n] = undercooling_drive(T, Te, α, γ, π) + noise_amp * χ
+    reaction: ℝ[m, n] = p * (1.0 - p) * (p - 0.5 + drive)
+    dp: ℝ[m, n] = (dt / τ) * (div_J + reaction)
+    next_p: ℝ[m, n] = p + dp
+    next_T: ℝ[m, n] = T + dt * laplacian(T, dx) + K * dp
+    return [next_p, next_T]
+
+def solver(ic: ℝ[2, m, n], χ: ℝ[m, n], δ: ℝ, K: ℝ, noise_amp: ℝ, steps: ℕ): ℝ[2, m, n]:
+    state: ℝ[2, m, n] = ic
+    for s: ℕ(steps):
+        state: ℝ[2, m, n] = kobayashi_step(state, χ, δ, K, noise_amp)
+    return state
+
+# ----------------------------------------------------------------------------
+# Forward problem: grow a dendrite on a 220 x 220 grid.
+# ----------------------------------------------------------------------------
+Nx_fwd: ℕ = 220
+steps_fwd: ℕ = 1500
+true_δ: ℝ = 0.05
+
+ic_fwd: ℝ[2, Nx_fwd, Nx_fwd] = initial_state(Nx_fwd, dx, r0, w0)
+χ_fwd: ℝ[Nx_fwd, Nx_fwd] = for k: ℕ(Nx_fwd) → ξ : ℝ[Nx_fwd] ~ 𝒰(-0.5, 0.5, Nx_fwd)
+dendrite: ℝ[2, Nx_fwd, Nx_fwd] = solver(ic_fwd, χ_fwd, true_δ, K, noise_amp, steps_fwd)
+
+# The mean of T - K p should not change, up to rounding.
+enthalpy_drift: ℝ = mean((dendrite[1] - K * dendrite[0]) - (ic_fwd[1] - K * ic_fwd[0]))
+enthalpy_drift
+
+# The plot helpers are not built in; see the tutorial docs for their code.
+#plot_dendritic_growth(ic_fwd, kobayashi_step, true_δ, K, noise_amp, dx, dt, steps_fwd)
+#plot_anisotropy_comparison(ic_fwd, solver, K, noise_amp, dx, steps_fwd)
+
+# ----------------------------------------------------------------------------
+# Inverse problem: recover δ on a 64 x 64 grid, without noise.
+# ----------------------------------------------------------------------------
+Nx_inv: ℕ = 64
+steps_inv: ℕ = 300
+ic_inv: ℝ[2, Nx_inv, Nx_inv] = initial_state(Nx_inv, dx, r0, w0)
+χ_inv: ℝ[Nx_inv, Nx_inv] = zeros(Nx_inv, Nx_inv)
+true_state: ℝ[2, Nx_inv, Nx_inv] = solver(ic_inv, χ_inv, true_δ, K, 0.0, steps_inv)
+
+def calculate_loss(δ: ℝ): ℝ:
+    pred: ℝ[2, m, n] = solver(ic_inv, χ_inv, δ, K, 0.0, steps_inv)
+    loss: ℝ = mean((pred - true_state)**2)
+    return loss
+
+δ: ℝ = 0.01
+learning_rate: ℝ = 0.035
+
+# ------------------------------------------------------------------
+# Set epochs to 30 to fully recover δ ≈ 0.05; here it is 1 so the
+# tutorial runs quickly through tests/test_tutorials.py.
+# ------------------------------------------------------------------
+epochs: ℕ = 1
+
+for epoch: ℕ(epochs):
+    g: ℝ = ∇(calculate_loss(δ), δ)
+    δ: ℝ = δ - learning_rate * g
+    print(δ)
+
+#plot_inverse_convergence(calculate_loss, compute_grad, true_δ, learning_rate)
