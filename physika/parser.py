@@ -1283,6 +1283,12 @@ def p_func_factor_array(p):
     p[0] = ("array", p[2])
 
 
+def p_func_factor_array_empty(p):
+    """func_factor : LBRACKET RBRACKET"""
+    # Empty array literal in function body
+    p[0] = ("array", [])
+
+
 def p_func_factor_imaginary(p):
     """func_factor : IMAGINARY"""
     # Imaginary unit i
@@ -1493,6 +1499,12 @@ def p_factor_array(p):
     """factor : LBRACKET elements RBRACKET"""
     # Return AST node for array literal
     p[0] = ("array", p[2])
+
+
+def p_factor_array_empty(p):
+    """factor : LBRACKET RBRACKET"""
+    # Empty array literal, the base case of arrays
+    p[0] = ("array", [])
 
 
 def p_factor_for_expr_range(p):
