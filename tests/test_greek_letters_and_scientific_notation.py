@@ -51,6 +51,14 @@ class TestGreekLetters:
         assert float(numeric_ns["sum_Ω"]) == pytest.approx(1.5)
 
 
+class TestAdditionalIdentifierCharacters:
+    """Tests for Additional identifier characters."""
+
+    def test_circumflex(self, numeric_ns):
+        # Test for `◌̂`.
+        assert float(numeric_ns["ẑ"]) == 9.0
+
+
 class ModifierLetters:
     """Tests for Modifier letter symbols."""
 

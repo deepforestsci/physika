@@ -1432,6 +1432,9 @@ Additional Identifier Characters
    * - ◌̈
      - U+0308
      - Combining Diaeresis (e.g - q̈)
+   * - ◌̂
+     - U+0302
+     - Combining Circumflex Accent (e.g - x̂)
 
 
 
