@@ -1,0 +1,123 @@
+# ===========================================
+#
+# Physika example file to showcase
+# implicit multiplication
+#
+#
+# * basic usecase
+# * function level
+# * class level
+# * differentiability
+# * represent equations
+# ===========================================
+
+
+
+# ---------------------
+# basic usecase
+# ---------------------
+
+
+
+x, y, z: ℝ = 1, 2, 3
+
+
+mul_xy: ℝ = x y
+mul_xyz: ℝ = x y z
+mul_scalar: ℝ = 2 y
+mul_grouped: ℝ = 2 (x + y)
+
+
+print(mul_xy)
+print(mul_xyz)
+print(mul_scalar)
+print(mul_grouped)
+
+
+
+# ---------------------
+# Function level
+# ---------------------
+
+
+
+def simple_multiply(x: ℝ, y: ℝ): ℝ:
+    return x y
+
+
+def assign_multiply(x: ℝ, y: ℝ): ℝ:
+    result = 2 x y
+    return result
+
+
+simple_multiply_result: ℝ = simple_multiply(x, y)
+assign_multiply_result: ℝ = assign_multiply(x, y)
+
+
+print(simple_multiply_result)
+print(assign_multiply_result)
+
+
+
+# ---------------------
+# Class level
+# ---------------------
+
+class A:
+    x, y: ℝ
+    def f(): ℝ:
+        return x y
+
+
+a: A = A(x, y)
+class_results: ℝ = a.f()
+print(class_results)
+
+
+
+# ---------------------
+# Differentiability
+# ---------------------
+
+def fx(x: ℝ): ℝ:
+    return x x
+
+grad_results: ℝ = grad(fx, 2)
+print(grad_results)
+
+
+
+
+# ---------------------
+# Represent equations
+# ---------------------
+
+
+
+# Quadratic polynomial formula
+def quadratic(x: ℝ, a: ℝ, b: ℝ, c: ℝ): ℝ:
+    return a x**2 + b x + c
+
+
+# a sinusoidal wave traveling in the +x direction
+def wave(x: ℝ, t: ℝ, A: ℝ, k: ℝ, ω: ℝ): ℝ:
+    return A sin(k x - ω t)
+
+
+# Gravitational potential energy
+def gravitational(m1: ℝ, m2: ℝ, r: ℝ, G: ℝ): ℝ:
+    return -G m1 m2 / r
+
+
+
+
+quadratic_results: ℝ = quadratic(2.0, 3.0, 2.0, 1.0)
+print(quadratic_results)
+
+
+wave_results: ℝ = wave(0.5, 0.25, 2.0, 2.0, 4.0)
+print(wave_results)
+
+
+gravitational_results: ℝ = gravitational(5.972e24, 1.0, 6.371e6, 6.6743e-11)
+print(gravitational_results)
