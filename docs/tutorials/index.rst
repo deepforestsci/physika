@@ -79,6 +79,7 @@ Tutorials
 
    learn_flux_limiter_euler_equations
    shallow_water_rk3
+   rotating_shallow_water
 
 .. toctree::
    :maxdepth: 1
