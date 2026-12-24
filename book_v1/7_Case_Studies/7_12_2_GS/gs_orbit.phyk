@@ -1,0 +1,77 @@
+# ==========================================================================
+#  A turn around the trained Gaussians (the parameters written by gs.phyk)
+#
+#  36 cameras: 30° elevation, distance 4.03 (the
+#  dataset's camera distance), one frame every 10° of azimuth, always aimed at the origin with
+#  z up. None of these poses is a training view.
+#
+#  Camera   look(θ, φ) (helpers.phyk) gives Rᵀ, whose rows are the camera's right, up and back
+#           axes; the camera sits at ρ · back, so x_cam = W x + t with W = Rᵀ and
+#           t = −Rᵀ (ρ · back) = (0, 0, −ρ)
+#
+#  Run      from this folder: physika gs_orbit.phyk   (needs results/gs_params.pt from
+#           physika gs.phyk)
+#  Out      results/gs_orbit.pt = [36 frames (in 1000-pixel chunks), their W, their t]; the GIF with
+#           `python plot_gs.py`
+# ==========================================================================
+
+from helpers import π, delta, relu, step, hit, ones, index, unit, look
+from gs import unitrow, Frame, Gaussians
+
+# random numbers and constants live on the same device as the model (GPU if there is one)
+device = torch.set_default_device(DEVICE)
+
+focal: ℝ = 138.88887889922103   # must match gs.phyk
+radius: ℝ = 4.0311288           # the dataset's camera distance
+φ0: ℝ = π / 6
+
+
+# --------------------------------------------------------------------------
+#  1. The trained Gaussians (same constants as gs.phyk §4, parameters from disk)
+# --------------------------------------------------------------------------
+
+raw = torch.load("data/gs_views.pt", DEVICE)
+Φk: ℝ[10, 1, 1000, 6] = raw[7]
+
+par = torch.load("results/gs_params.pt", DEVICE)
+μ1: ℝ[1, 3, 1024] = par[0]
+ls1: ℝ[1, 3, 1024] = par[1]
+q1: ℝ[1, 4, 1024] = par[2]
+o1: ℝ[1, 1, 1024] = par[3]
+f1: ℝ[1, 1024, 3] = par[4]
+
+E6: ℝ[6, 1, 6, 1] = for c: ℕ(6) → unit(6, c)
+E3: ℝ[3, 1, 3, 1] = for c: ℕ(3) → unit(3, c)
+S3: ℝ[3, 1, 1, 3] = for c: ℕ(3) → unitrow(3, c)
+S4: ℝ[4, 1, 1, 4] = for c: ℕ(4) → unitrow(4, c)
+one4: ℝ[1, 1, 4] = ones(1, 4)
+coln: ℝ[1, 1024, 1] = ones(1024, 1)
+rown: ℝ[1, 1, 1024] = ones(1, 1024)
+icol: ℝ[1, 1024, 1] = index(1024, 1)
+irow: ℝ[1, 1, 1024] = index(1, 1024)
+gap: ℝ[1, 1024, 1024] = icol @ rown - coln @ irow
+In: ℝ[1, 1024, 1024] = hit(gap)
+Lt: ℝ[1, 1024, 1024] = step(0.0 - gap)
+k: Frame = Frame(Φk, E6, E3, S3, S4, one4, coln, rown, In, Lt, focal)
+gs: Gaussians = Gaussians(μ1, ls1, q1, o1, f1, k)
+
+
+# --------------------------------------------------------------------------
+#  2. The orbit cameras and their images
+# --------------------------------------------------------------------------
+
+# W = Rᵀ of the look-at camera at azimuth θ, elevation φ
+def camera(θ: ℝ, φ: ℝ): ℝ[1, 3, 3]:
+    return for p: ℕ(1) → for a: ℕ(3) → for c: ℕ(3) → look(a, c, θ, φ)
+
+# t = (0, 0, −ρ)
+def shift(ρ: ℝ): ℝ[1, 3, 1]:
+    return for p: ℕ(1) → for a: ℕ(3) → for c: ℕ(1) → 0.0 - ρ * delta(a, 2)
+
+Wo: ℝ[36, 1, 3, 3] = for j: ℕ(36) → camera(j * π / 18, φ0)
+to: ℝ[36, 1, 3, 1] = for j: ℕ(36) → shift(radius + 0.0 * j)
+frames: ℝ[36, 10, 1, 1000, 3] = gs.render(Wo, to)
+print("rendered 36 new views around the scene (30° elevation)")
+
+out: list = [frames, Wo, to]
+saved = torch.save(out, "results/gs_orbit.pt")

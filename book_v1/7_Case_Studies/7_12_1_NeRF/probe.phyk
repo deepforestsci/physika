@@ -1,0 +1,220 @@
+# ==========================================================================
+#  Probing a trained NeRF (the weights written by nerf.phyk)
+#
+#  Query   F_Θ(x, d) = (r, g, b, σ): the colour leaving point x in direction d,
+#          and the density at x. One query is one point, not an image.
+#  Image   one ray per pixel of a new camera, Ĉ(r) = Σᵢ wᵢ cᵢ (Eq. 3), from any
+#          position: here a 36-frame orbit the network was never trained on
+#  Shape   σ on a 48³ grid of points: where the network thinks matter is
+#  Arc     10 views on an arc around held-out test view 101 (azimuth ±22.5°)
+#
+#  Run     physika probe.phyk   (needs results/nerf_weights.pt from physika nerf.phyk)
+#  Out     results/probe.pt = [one query, 4 directions, σ along a line, orbit frames,
+#          σ grid];  results/probe_arc.pt = [10 arc frames, view 101 re-rendered, θ, φ, ρ];
+#          figures with `python3 -I plot_probe.py`
+# ==========================================================================
+
+from nerf import π, delta, before, relu, sigmoid, step, clip, hit, row, uniform, jitter, jitter_row, adam, ones, index, unit, eye, lower, differences, last, frequency, freqs, Field, Quadrature, Sampler, Encoding, NeRF
+
+# random samples are drawn on the same device as the model (GPU if there is one)
+device = torch.set_default_device(DEVICE)
+physika.seed(0)
+
+near: ℝ = 2.0              # must match nerf.phyk
+far: ℝ = 6.0
+Bx: ℝ = 1.5                # scene box half-size
+Nc: ℕ = 64
+Nf: ℕ = 128
+focal: ℝ = 138.88887889922103   # Tiny Lego intrinsics: 100 × 100 px
+radius: ℝ = 4.0311288           # distance of every dataset camera from the origin
+
+
+# --------------------------------------------------------------------------
+#  1. The trained model (same constants as nerf.phyk §8, weights from disk)
+# --------------------------------------------------------------------------
+
+Φx: ℝ[1, 3, 30] = freqs(10, 30) / Bx
+Φd: ℝ[1, 3, 12] = freqs(4, 12)
+col3: ℝ[1, 3, 1] = ones(3, 1)
+one3: ℝ[1, 1, 3] = ones(1, 3)
+ec: ℝ[1, 2, 1] = unit(2, 0)
+ef: ℝ[1, 2, 1] = unit(2, 1)
+pf: ℝ[1, 1, 2] = index(1, 2)
+enc: Encoding = Encoding(Φx, Φd, col3, one3, ec, ef, pf, Bx)
+
+Dc: ℝ[1, 64, 64] = differences(Nc)
+Uc: ℝ[1, 64, 64] = lower(Nc)
+tailc: ℝ[1, 64, 1] = last(Nc, 1e10)
+onec: ℝ[1, 1, 64] = ones(1, Nc)
+colc: ℝ[1, 64, 1] = ones(Nc, 1)
+Qc: Quadrature = Quadrature(Dc, Uc, tailc, onec, colc, one3)
+
+Dq: ℝ[1, 192, 192] = differences(Nc + Nf)
+Uq: ℝ[1, 192, 192] = lower(Nc + Nf)
+tailq: ℝ[1, 192, 1] = last(Nc + Nf, 1e10)
+oneq: ℝ[1, 1, 192] = ones(1, Nc + Nf)
+colq: ℝ[1, 192, 1] = ones(Nc + Nf, 1)
+Qf: Quadrature = Quadrature(Dq, Uq, tailq, oneq, colq, one3)
+
+Δ: ℝ = (far - near) / Nc
+ic: ℝ[1, 64, 1] = index(Nc, 1)
+kf: ℝ[1, 1, 128] = index(1, Nf)
+ρ: ℝ[1, 192, 1] = index(Nc + Nf, 1)
+Ic: ℝ[1, 64, 64] = eye(Nc)
+onef: ℝ[1, 1, 128] = ones(1, Nf)
+colf: ℝ[1, 128, 1] = ones(Nf, 1)
+smp: Sampler = Sampler(near, Δ, Nc, Nf, ic, kf, ρ, Uc, Ic, onec, colc, onef, colf, colq)
+
+# coarse field = tensors 0–9, fine field = 10–19 (NeRF.trained in nerf.phyk)
+p = torch.load("results/nerf_weights.pt", DEVICE)
+coarse: Field = Field(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9])
+fine: Field = Field(p[10], p[11], p[12], p[13], p[14], p[15], p[16], p[17], p[18], p[19])
+nerf: NeRF = NeRF(coarse, fine, Qc, Qf, smp, enc)
+
+
+# --------------------------------------------------------------------------
+#  2. Query the field: F_Θ(x, d) = (r, g, b, σ)
+# --------------------------------------------------------------------------
+
+# rows k..k+m of the identity, as a selector: (x S)ⱼ = x_{j−k}
+def select(m: ℕ, n: ℕ, k: ℝ): ℝ[1, m, n]:
+    return for p: ℕ(1) → for a: ℕ(m) → for c: ℕ(n) → delta(c, a + k)
+
+def basis(n: ℕ): ℝ[n, n]:
+    return for a: ℕ(n) → for c: ℕ(n) → delta(a, c)
+
+# (a, b, c) as a vector, built from the basis so it lives on the model's device
+def vec(a: ℝ, b: ℝ, c: ℝ, E: ℝ[3, 3]): ℝ[3]:
+    return E[0] * a + E[1] * b + E[2] * c
+
+# The fine field alone, without rendering
+#   λ   points x ∈ ℝ[b,s,3], seen along d ∈ ℝ[b,1,3] (one direction per row), ↦ [c, σ] ∈ ℝ[b,s,4]
+#       σ uses γ(x / B) only (and is 0 outside the box); c also uses γ(d / ‖d‖), as in training
+#   at  the same, detached from autograd (plain numbers to print and save)
+class Probe(net: Field, enc: Encoding, P3: ℝ[1, 3, 4], P1: ℝ[1, 1, 4]):
+    def λ(x: ℝ[b, s, 3], d: ℝ[b, 1, 3]) → ℝ[b, s, 4]:
+        v: ℝ[b, 1, 3] = this.enc.unit(d)
+        h: ℝ[b, s, 257] = net(sin(x @ this.enc.Φx), cos(x @ this.enc.Φx))
+        c: ℝ[b, s, 3] = this.net.color(h[:, :, 1:257], sin(v @ this.enc.Φd), cos(v @ this.enc.Φd))
+        return c @ this.P3 + (relu(h[:, :, 0:1]) * this.enc.inside(x)) @ this.P1
+    def at(x: ℝ[b, s, 3], d: ℝ[b, 1, 3]) → ℝ[b, s, 4]:
+        y: ℝ[b, s, 4] = detach(this(x, d))
+        return y
+
+P3: ℝ[1, 3, 4] = select(3, 4, 0)
+P1: ℝ[1, 1, 4] = select(1, 4, 3)
+probe: Probe = Probe(fine, enc, P3, P1)
+E: ℝ[3, 3] = basis(3)
+
+# one point, one direction: the centre of the scene box, seen from straight above
+x0: ℝ[1, 1, 3] = for a: ℕ(1) → for c: ℕ(1) → vec(0.0, 0.0, 0.0, E)
+d0: ℝ[1, 1, 3] = for a: ℕ(1) → for c: ℕ(1) → vec(0.0, 0.0, -1.0, E)
+q0: ℝ[1, 1, 4] = probe.at(x0, d0)
+print("F(x = (0, 0, 0), d = (0, 0, -1)) = [r, g, b, σ]")
+print(q0)
+
+# the same point from four sides: σ is the same, the colour may change (view dependence, §3)
+X4: ℝ[4, 1, 3] = for k: ℕ(4) → for c: ℕ(1) → vec(0.0, 0.0, 0.0, E)
+D4: ℝ[4, 1, 3] = for k: ℕ(4) → for c: ℕ(1) → vec(cos(k * π / 2), sin(k * π / 2), -0.5, E)
+q4: ℝ[4, 1, 4] = probe.at(X4, D4)
+print("the same point seen from azimuth 0°, 90°, 180°, 270°: rows of [r, g, b, σ]")
+print(q4)
+
+# σ along the vertical line x = y = 0, from z = -1.2 to 1.2 in steps of 0.05
+Lz: ℝ[1, 49, 3] = for a: ℕ(1) → for k: ℕ(49) → vec(0.0, 0.0, 0.05 * k - 1.2, E)
+qz: ℝ[1, 49, 4] = probe.at(Lz, d0)
+σz: ℝ[49, 4] = qz[0]
+print("σ along x = y = 0, z = -1.2 … 1.2")
+print(σz[:, 3])
+
+
+# --------------------------------------------------------------------------
+#  3. Images from new cameras
+# --------------------------------------------------------------------------
+
+# camera-space direction of pixel (v, u), component c: ((u − W/2)/f, −(v − H/2)/f, −1)
+# (the convention of the training rays); a chunk k holds image rows 2k and 2k + 1, 200 rays
+def pixel(k: ℝ, r: ℝ, c: ℝ, f: ℝ): ℝ:
+    w: ℝ = before(r, 99.5)
+    u: ℝ = r - 100.0 * w
+    v: ℝ = 2.0 * k + w
+    return delta(c, 0) * (u - 50.0) / f - delta(c, 1) * (v - 50.0) / f - delta(c, 2)
+
+# Rᵀ of a camera at azimuth θ, elevation φ that looks at the origin with z up; its rows are
+#   right (−sin θ, cos θ, 0),  up (−sin φ cos θ, −sin φ sin θ, cos φ),  back (cos φ cos θ, cos φ sin θ, sin φ)
+def look(a: ℝ, c: ℝ, θ: ℝ, φ: ℝ): ℝ:
+    flat: ℝ = delta(c, 0) * cos(θ) + delta(c, 1) * sin(θ)
+    right: ℝ = delta(c, 1) * cos(θ) - delta(c, 0) * sin(θ)
+    up: ℝ = delta(c, 2) * cos(φ) - flat * sin(φ)
+    back: ℝ = delta(c, 2) * sin(φ) + flat * cos(φ)
+    return delta(a, 0) * right + delta(a, 1) * up + delta(a, 2) * back
+
+def rotation(θ: ℝ, φ: ℝ): ℝ[1, 1, 3, 3]:
+    return for p: ℕ(1) → for q: ℕ(1) → for a: ℕ(3) → for c: ℕ(3) → look(a, c, θ, φ)
+
+# rays of that camera at distance ρ:  d = K Rᵀ,  o = ρ · back
+def directions(θ: ℝ, φ: ℝ, K: ℝ[m, n, 1, 3]): ℝ[m, n, 1, 3]:
+    return K @ rotation(θ, φ)
+
+def origins(θ: ℝ, φ: ℝ, ρ: ℝ, one: ℝ[m, n, 1, 1], e3: ℝ[1, 1, 1, 3]): ℝ[m, n, 1, 3]:
+    return one @ (e3 @ rotation(θ, φ)) * ρ
+
+K: ℝ[50, 200, 1, 3] = for k: ℕ(50) → for r: ℕ(200) → for z: ℕ(1) → for c: ℕ(3) → pixel(k, r, c, focal)
+one4: ℝ[50, 200, 1, 1] = for k: ℕ(50) → for r: ℕ(200) → for z: ℕ(1) → for c: ℕ(1) → 1.0 + 0.0 * k
+e3: ℝ[1, 1, 1, 3] = for k: ℕ(1) → for r: ℕ(1) → for z: ℕ(1) → for c: ℕ(3) → delta(c, 2)
+
+# a full turn at 30° elevation, one frame every 10°
+φ0: ℝ = π / 6
+frames: ℝ[36, 50, 200, 1, 3] = for k: ℕ(36) → nerf.render(origins(k * π / 18, φ0, radius, one4, e3), directions(k * π / 18, φ0, K))
+print("rendered 36 new views around the scene (30° elevation)")
+
+
+# --------------------------------------------------------------------------
+#  4. The learned shape: σ and colour on a 48³ grid over [-1.2, 1.2]³
+# --------------------------------------------------------------------------
+
+def coordinate(v: ℝ): ℝ:
+    return 2.4 * v / 47.0 - 1.2
+
+# the grid slice at height z:  S + z e_z
+def lift(S: ℝ[m, n, 3], e: ℝ[1, 1, 3], z: ℝ): ℝ[m, n, 3]:
+    return S + e * z
+
+S2: ℝ[48, 48, 3] = for j: ℕ(48) → for l: ℕ(48) → vec(coordinate(l), coordinate(j), 0.0, E)
+ez: ℝ[1, 1, 3] = for a: ℕ(1) → for c: ℕ(1) → vec(0.0, 0.0, 1.0, E)
+down: ℝ[48, 1, 3] = for j: ℕ(48) → for c: ℕ(1) → vec(0.0, 0.0, -1.0, E)
+volume: ℝ[48, 48, 48, 4] = for k: ℕ(48) → probe.at(lift(S2, ez, coordinate(k)), down)
+print("queried σ and colour on the 48³ grid")
+
+out: list = [q0, q4, qz, frames, volume]
+saved = torch.save(out, "results/probe.pt")
+
+
+# --------------------------------------------------------------------------
+#  5. An arc around held-out view 101: 10 new views, azimuth −22.5° … +22.5° in 5° steps
+# --------------------------------------------------------------------------
+
+# view 101's camera, read from its rays: o ↦ θ = atan2(y, x), φ = atan2(z, √(x² + y²)), ρ = ‖o‖
+raw = torch.load("data/tiny_lego/rays.pt", DEVICE)
+TO: ℝ[6, 40, 250, 1, 3] = raw[3]
+o101: ℝ[3] = TO[1, 0, 0, 0]
+ox: ℝ = o101[0]
+oy: ℝ = o101[1]
+oz: ℝ = o101[2]
+θ101: ℝ = atan2(oy, ox)
+φ101: ℝ = atan2(oz, sqrt(ox * ox + oy * oy))
+ρ101: ℝ = sqrt(ox * ox + oy * oy + oz * oz)
+print("view 101 camera: azimuth θ, elevation φ (radians), distance ρ")
+print(θ101)
+print(φ101)
+print(ρ101)
+
+# check: the look-at camera at exactly (θ, φ, ρ) must reproduce view 101 itself
+exact: ℝ[50, 200, 1, 3] = nerf.render(origins(θ101, φ101, ρ101, one4, e3), directions(θ101, φ101, K))
+
+# the arc: θₖ = θ + (5k − 22.5)°, k = 0 … 9, same elevation and distance, always aimed at the origin
+arc: ℝ[10, 50, 200, 1, 3] = for k: ℕ(10) → nerf.render(origins(θ101 + (5 * k - 22.5) * π / 180, φ101, ρ101, one4, e3), directions(θ101 + (5 * k - 22.5) * π / 180, φ101, K))
+print("rendered 10 views on the arc around view 101")
+
+arc_out: list = [arc, exact, θ101, φ101, ρ101]
+saved_arc = torch.save(arc_out, "results/probe_arc.pt")
