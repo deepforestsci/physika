@@ -511,6 +511,17 @@ def _has_complex(node: ASTNode) -> bool:
     return False
 
 
+def _rename_var(node, old: str, new: str):
+    """Return a copy of an AST node with variable ``old`` renamed to ``new``."""
+    if node == ("var", old):
+        return ("var", new)
+    if isinstance(node, tuple):
+        return tuple(_rename_var(n, old, new) for n in node)
+    if isinstance(node, list):
+        return [_rename_var(n, old, new) for n in node]
+    return node
+
+
 def ast_to_torch_expr(node: ASTNode,
                       indent: int = 0,
                       current_loop_var: str | set[str] | None = None,
@@ -789,6 +800,16 @@ def ast_to_torch_expr(node: ASTNode,
             diff_var_name = (diff_var_node[1]
                              if isinstance(diff_var_node, tuple)
                              and diff_var_node[0] == "var" else None)
+
+            if (isinstance(inner, tuple) and inner[0] == "call"
+                    and inner[1] == "grad" and diff_var_name):
+                # nested gradient: rename the variable everywhere inside the
+                # inner call, then generate the inner compute_grad as usual
+                lamb_var = f"_d{diff_var_name}"
+                renamed = _rename_var(inner, diff_var_name, lamb_var)
+                inner_code = ast_to_torch_expr(renamed, indent,
+                                               current_loop_var)
+                return f"compute_grad(lambda {lamb_var}: {inner_code}, {arg_strs[1]})"  # noqa
 
             if isinstance(inner,
                           tuple) and inner[0] == "call" and diff_var_name:

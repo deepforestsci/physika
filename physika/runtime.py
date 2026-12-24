@@ -342,7 +342,10 @@ def compute_grad(
 
     if callable(f):
         # Evaluate f on a fresh leaf so the tape is always clean.
-        if isinstance(x, torch.Tensor) and x.dim() > 0:
+        nested = isinstance(x, torch.Tensor) and x.requires_grad
+        if nested:
+            x_leaf = x
+        elif isinstance(x, torch.Tensor) and x.dim() > 0:
             x_leaf = x.detach().clone().float().requires_grad_(True)
         else:
             x_val = x.item() if isinstance(x, torch.Tensor) else float(x)
@@ -352,8 +355,16 @@ def compute_grad(
             out = torch.tensor(float(out))
         if out.dim() == 0 or out.numel() == 1:
             # Scalar output
-            (grad, ) = torch.autograd.grad(out, x_leaf)
-            return grad.detach()
+            if not out.requires_grad:
+                # out does not depend on x, so the gradient is zero
+                return torch.zeros_like(x_leaf)
+            (grad, ) = torch.autograd.grad(out,
+                                           x_leaf,
+                                           create_graph=nested,
+                                           allow_unused=True)
+            if grad is None:
+                return torch.zeros_like(x_leaf)
+            return grad if nested else grad.detach()
         else:
             # Vector/tensor output (f: ℝ -> ℝ[n,...])
             # return Jacobian df/dx
