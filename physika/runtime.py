@@ -341,7 +341,7 @@ def compute_grad(
         return result
 
     if callable(f):
-        # Evaluate f on a fresh leaf so the tape is always clean.
+        # Use a fresh copy of x, but keep x itself if it is already tracked
         nested = isinstance(x, torch.Tensor) and x.requires_grad
         if nested:
             x_leaf = x
