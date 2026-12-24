@@ -344,7 +344,7 @@ def compute_grad(
         # Use a fresh copy of x, but keep x itself if it is already tracked
         nested = isinstance(x, torch.Tensor) and x.requires_grad
         if nested:
-            x_leaf = x
+            x_leaf = cast(torch.Tensor, x)
         elif isinstance(x, torch.Tensor) and x.dim() > 0:
             x_leaf = x.detach().clone().float().requires_grad_(True)
         else:

@@ -512,7 +512,7 @@ def _has_complex(node: ASTNode) -> bool:
 
 
 def _rename_var(node, old: str, new: str):
-    """Return a copy of an AST node with variable ``old`` renamed to ``new``."""
+    """Return a copy of an AST node with variable ``old`` renamed ``new``."""
     if node == ("var", old):
         return ("var", new)
     if isinstance(node, tuple):
