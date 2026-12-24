@@ -6,7 +6,6 @@ from physika.utils.ast_utils import build_unified_ast
 from physika.parser import parser, symbol_table
 from physika.lexer import lexer
 from physika.utils.import_manager import resolve_imports
-from physika.utils.lexer_utils import resolve_superscript_names
 from pathlib import Path
 import subprocess
 import os
@@ -43,7 +42,6 @@ def parse_source_to_ast(source: str, source_path=None) -> dict:
         program_ast = resolve_imports(program_ast, source_path)
 
     unified_ast = build_unified_ast(program_ast, symbol_table)
-    unified_ast = resolve_superscript_names(unified_ast)
     return unified_ast
 
 

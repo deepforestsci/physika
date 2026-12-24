@@ -43,8 +43,6 @@ def main():
                                         symbol_table,
                                         print_ast=print_ast)
 
-        # Resolve superscript variables,expr first
-        unified_ast = resolve_superscript_names(unified_ast)
 
         # 1. CIC elaboration and kernel check
         cic_result = cic_elab.elaborate(unified_ast)

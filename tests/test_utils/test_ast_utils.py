@@ -10,7 +10,6 @@ from physika.runtime import compute_grad
 from physika.lexer import lexer
 from physika.parser import parser, symbol_table
 from physika.utils.import_manager import resolve_imports
-from physika.utils.lexer_utils import resolve_superscript_names
 from physika.utils.ast_utils import (
     build_unified_ast,
     ExprTag,
@@ -186,7 +185,6 @@ def test_ast_matches_expected(phyk_file):
     src = phyk_file.read_text()
     program_ast, sym_tb = parse_source(src, phyk_file.resolve())
     actual = build_unified_ast(program_ast, sym_tb)
-    actual = resolve_superscript_names(actual)
     expected = load_expected_ast(phyk_file.stem)
     assert actual == expected
 
