@@ -41,7 +41,8 @@ def parse_source_to_ast(source: str, source_path=None) -> dict:
             for node in program_ast):
         program_ast = resolve_imports(program_ast, source_path)
 
-    return build_unified_ast(program_ast, symbol_table)
+    unified_ast = build_unified_ast(program_ast, symbol_table)
+    return unified_ast
 
 
 # Tests

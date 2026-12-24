@@ -1,0 +1,85 @@
+# ----------------------------
+# Example file to demonstrate 
+# use of superscript variables
+#
+# * program level
+# * function level
+# * class level
+# * differentiability
+# ----------------------------
+
+
+# -------------------------
+# Program level
+# -------------------------
+
+r, n: ℝ = 2.0, 3.0
+
+
+# Numeric superscripts
+square_r: ℝ = r²
+cube_r: ℝ = r³
+fourth_r: ℝ = r⁴
+
+
+print(square_r)
+print(cube_r)
+print(fourth_r)
+
+
+# use variable as superscript
+
+power_n: ℝ = rⁿ
+next_power: ℝ = rⁿ⁺¹
+previous_power: ℝ = rⁿ⁻¹
+
+print(power_n)
+print(next_power)
+print(previous_power)
+
+
+# use decimal in superscript
+
+r_2_2: ℝ = r²˙²
+print(r_2_2)
+
+
+# -------------------------
+# Function level
+# -------------------------
+
+def kinetic_energy(m: ℝ, v: ℝ): ℝ:
+    return 0.5 * m * v²
+
+
+m, v: ℝ = 1.0, 1.0
+ki: ℝ = kinetic_energy(m, v)
+print(ki)
+
+
+# -------------------------
+# Class level
+# -------------------------
+
+class Rectangle(length: ℝ, width: ℝ):
+    def diagonal() → R:
+        return sqrt(this.length² + this.width²)
+
+
+rectangle: Rectangle = Rectangle(3.0, 4.0)
+rectangle_diagonal: ℝ = rectangle.diagonal()
+print(rectangle_diagonal)
+
+
+
+# -------------------------
+# differentiability
+# -------------------------
+
+def f(x: ℝ): ℝ:
+    return x²
+
+grad_value: ℝ = ∇(f, 2.0)
+print(grad_value)
+
+

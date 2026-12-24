@@ -1438,6 +1438,147 @@ Additional Identifier Characters
 
 
 
+Superscript notation
+--------------------
+
+Physika supports superscript letters as both identifiers and expression, 
+which means you can use it to declare variables and also use it as expression,
+See :ref:`Superscript notation <superscript-examples>` example file for examples.
+
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 15 20
+
+   * - Symbol
+     - Unicode
+     - Name
+   * - ⁰
+     - U+2070
+     - superscript zero
+   * - ¹
+     - U+00B9
+     - superscript one
+   * - ²
+     - U+00B2
+     - superscript two
+   * - ³
+     - U+00B3
+     - superscript three
+   * - ⁴
+     - U+2074
+     - superscript four
+   * - ⁵
+     - U+2075
+     - superscript five
+   * - ⁶
+     - U+2076
+     - superscript six
+   * - ⁷
+     - U+2077
+     - superscript seven
+   * - ⁸
+     - U+2078
+     - superscript eight
+   * - ⁹
+     - U+2079
+     - superscript nine
+   * - ⁺
+     - U+207A
+     - superscript plus
+   * - ⁻
+     - U+207B
+     - superscript minus
+   * - ⁽
+     - U+207D
+     - superscript left parenthesis
+   * - ⁾
+     - U+207E
+     - superscript right parenthesis
+   * - ˙
+     - U+02D9
+     - dot above
+   * - ᵃ
+     - U+1D43
+     - modifier letter small a
+   * - ᵇ
+     - U+1D47
+     - modifier letter small b
+   * - ᶜ
+     - U+1D9C
+     - modifier letter small c
+   * - ᵈ
+     - U+1D48
+     - modifier letter small d
+   * - ᵉ
+     - U+1D49
+     - modifier letter small e
+   * - ᶠ
+     - U+1DA0
+     - modifier letter small f
+   * - ᵍ
+     - U+1D4D
+     - modifier letter small g
+   * - ʰ
+     - U+02B0
+     - modifier letter small h
+   * - ⁱ
+     - U+2071
+     - superscript i
+   * - ʲ
+     - U+02B2
+     - modifier letter small j
+   * - ᵏ
+     - U+1D4F
+     - modifier letter small k
+   * - ˡ
+     - U+02E1
+     - modifier letter small l
+   * - ᵐ
+     - U+1D50
+     - modifier letter small m
+   * - ⁿ
+     - U+207F
+     - superscript n
+   * - ᵒ
+     - U+1D52
+     - modifier letter small o
+   * - ᵖ
+     - U+1D56
+     - modifier letter small p
+   * - 𐞥
+     - U+107A5
+     - modifier letter small q
+   * - ʳ
+     - U+02B3
+     - modifier letter small r
+   * - ˢ
+     - U+02E2
+     - modifier letter small s
+   * - ᵗ
+     - U+1D57
+     - modifier letter small t
+   * - ᵘ
+     - U+1D58
+     - modifier letter small u
+   * - ᵛ
+     - U+1D5B
+     - modifier letter small v
+   * - ʷ
+     - U+02B7
+     - modifier letter small w
+   * - ˣ
+     - U+02E3
+     - modifier letter small x
+   * - ʸ
+     - U+02B8
+     - modifier letter small y
+   * - ᶻ
+     - U+1DBB
+     - modifier letter small z
+
+
+
 Modifier letters
 ----------------
 
