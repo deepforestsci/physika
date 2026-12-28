@@ -12,6 +12,7 @@ WHILE = [("word", "while"), ("hole", "c"), ("block", "body")]
 
 # helper functions for testing new tokens and syntax patterns
 
+
 def raw(src):
     """Raw tokens of ``src``, before notation is rewritten."""
     lx = _raw_lexer.clone()
@@ -42,12 +43,10 @@ def test_lexer_tokens():
     Macro keywords, braces and the ellipsis lex to their own tokens.
     ``syntax-rules`` is one token.
     """
-    assert [t.type for t in raw("def-syntax syntax-rule syntax-rules")] == [
-        "DEF_SYNTAX", "DEF_SYNTAX", "SYNTAX_RULES"
-    ]
-    assert [t.type for t in raw("{body}...")] == [
-        "LBRACE", "ID", "RBRACE", "ELLIPSIS"
-    ]
+    assert [t.type for t in raw("def-syntax syntax-rule syntax-rules")
+            ] == ["DEF_SYNTAX", "DEF_SYNTAX", "SYNTAX_RULES"]
+    assert [t.type for t in raw("{body}...")
+            ] == ["LBRACE", "ID", "RBRACE", "ELLIPSIS"]
 
 
 def test_make_token():
@@ -75,9 +74,10 @@ def test_parse_syntax_pattern():
     """
     Holes, fixed words and a last ``{name}...`` block are read in order.
     """
-    assert parse_syntax_pattern(raw("lerp {a} to {b}")) == [
-        ("word", "lerp"), ("hole", "a"), ("word", "to"), ("hole", "b")
-    ]
+    assert parse_syntax_pattern(raw("lerp {a} to {b}")) == [("word", "lerp"),
+                                                            ("hole", "a"),
+                                                            ("word", "to"),
+                                                            ("hole", "b")]
     assert parse_syntax_pattern(raw("while {c} {body}...")) == WHILE
     assert parse_syntax_pattern(raw("tau")) == [("word", "tau")]
 
@@ -157,9 +157,8 @@ def test_collapse_syntax_header():
     pattern. Call shaped headers and other lines are left as they are.
     """
     out = collapse_syntax_header(raw("def-syntax while {c} {body}...:\n"))
-    assert [t.type for t in out] == [
-        "DEF_SYNTAX", "SYNTAX_PATTERN", "COLON", "NEWLINE"
-    ]
+    assert [t.type for t in out
+            ] == ["DEF_SYNTAX", "SYNTAX_PATTERN", "COLON", "NEWLINE"]
     assert out[1].value == WHILE
 
     call = raw("def-syntax sq({x}):\n")
@@ -176,10 +175,10 @@ def test_match_syntax_use_block():
     """
     line = raw("while x < 3.0:\n")
     start, end, call = match_syntax_use(WHILE, line, 0)
-    assert [(t.type, t.value) for t in call] == [
-        ("MACRO_BLOCK", "while"), ("LPAREN", "("), ("ID", "x"), ("LT", "<"),
-        ("NUMBER", 3.0), ("RPAREN", ")")
-    ]
+    assert [(t.type, t.value) for t in call] == [("MACRO_BLOCK", "while"),
+                                                 ("LPAREN", "("), ("ID", "x"),
+                                                 ("LT", "<"), ("NUMBER", 3.0),
+                                                 ("RPAREN", ")")]
     assert line[end].type == "COLON"
     assert match_syntax_use(WHILE, raw("while x < 3.0\n"), 0) is None
 
@@ -198,9 +197,8 @@ def test_rewrite_syntax_uses_tries_patterns_in_order():
     The first pattern that matches is used.
     """
     patterns = {"twice": [TWICE_ON, [("word", "twice"), ("hole", "f")]]}
-    assert values(rewrite_syntax_uses(raw("twice g\n"), patterns)) == [
-        "twice", "(", "g", ")"
-    ]
+    assert values(rewrite_syntax_uses(raw("twice g\n"),
+                                      patterns)) == ["twice", "(", "g", ")"]
     assert values(rewrite_syntax_uses(raw("twice g on 1.0\n"), patterns)) == [
         "twice on", "(", "g", ",", 1.0, ")"
     ]
@@ -292,9 +290,8 @@ def test_raw_token_rewrites_notation():
     """
     lx = indent_lexer("def-syntax half {x}:\n    {x} / 2.0\ny = half 8.0\n")
     toks = list(iter(lx.raw_token, None))
-    assert [t.type for t in toks[:3]] == [
-        "DEF_SYNTAX", "SYNTAX_PATTERN", "COLON"
-    ]
+    assert [t.type
+            for t in toks[:3]] == ["DEF_SYNTAX", "SYNTAX_PATTERN", "COLON"]
     assert values(toks)[-6:] == ["y", "=", "half", "(", 8.0, ")"]
 
 
@@ -317,9 +314,8 @@ def test_raw_token_hole_less_notation():
     """
     lx = indent_lexer("def-syntax tau:\n    6.28\ny = tau\n")
     toks = list(iter(lx.raw_token, None))
-    assert [t.type for t in toks[:3]] == [
-        "DEF_SYNTAX", "SYNTAX_PATTERN", "COLON"
-    ]
+    assert [t.type
+            for t in toks[:3]] == ["DEF_SYNTAX", "SYNTAX_PATTERN", "COLON"]
     assert values(toks)[-5:] == ["y", "=", "tau", "(", ")"]
 
 

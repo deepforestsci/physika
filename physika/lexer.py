@@ -332,7 +332,7 @@ def is_call_header(header: list[lex.LexToken]) -> bool:
     ----------
     header : list[LexToken]
         Tokens between ``def-syntax`` and the colon.
-    
+
     Examples
     --------
     >>> from physika.lexer import _raw_lexer, is_call_header
@@ -442,8 +442,7 @@ def scan_syntax_patterns(raw: lex.Lexer, data: str) -> Patterns:
     return patterns
 
 
-def collapse_syntax_header(
-        line: list[lex.LexToken]) -> list[lex.LexToken]:
+def collapse_syntax_header(line: list[lex.LexToken]) -> list[lex.LexToken]:
     """Replace a notation header's tokens by one ``SYNTAX_PATTERN`` token.
 
     The parser then accepts any symbol or keyword as a fixed word.
@@ -465,9 +464,8 @@ def collapse_syntax_header(
     return [line[0], make_token("SYNTAX_PATTERN", pattern, line[1])] + line[c:]
 
 
-def match_syntax_use(
-    pattern: Pattern, line: list[lex.LexToken], i: int
-) -> Optional[tuple[int, int, list[lex.LexToken]]]:
+def match_syntax_use(pattern: Pattern, line: list[lex.LexToken],
+                     i: int) -> Optional[tuple[int, int, list[lex.LexToken]]]:
     """Match ``pattern`` against ``line`` around its first word ``line[i]``.
 
     Every hole takes the tokens up to the next fixed word (outside
@@ -577,9 +575,8 @@ def rewrite_syntax_uses(line: list[lex.LexToken],
     return line
 
 
-def line_bindings(
-    line: list[lex.LexToken], patterns: Patterns
-) -> tuple[set[str], set[str], set[str]]:
+def line_bindings(line: list[lex.LexToken],
+                  patterns: Patterns) -> tuple[set[str], set[str], set[str]]:
     """
     A variable named like a notation shadows line bindings, as a Racket local
     binding shadows a macro, so its uses are not rewritten.
@@ -744,8 +741,7 @@ class IndentLexer:
         if not self.syntax_patterns or \
                 all(t.type == "NEWLINE" for t in line):
             return self.syntax_patterns
-        self.shadows = [(d, names) for d, names in self.shadows
-                        if indent >= d]
+        self.shadows = [(d, names) for d, names in self.shadows if indent >= d]
         here, block, inline = line_bindings(line, self.syntax_patterns)
         if here:
             self.shadows.append((indent, here))
