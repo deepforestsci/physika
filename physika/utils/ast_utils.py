@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Collection, Literal, Union, cast, Optional
 from physika.utils.print_utils import print_unified_ast
+from physika.utils.macro_utils import expand_macros
 from physika.elf import REGISTRY
 from physika.units import infer_unit, unit_to_str, UnitError
 # AST TYPE DEFINITIONS
@@ -33,6 +34,7 @@ ExprTag = Literal[
     "call",
     "call_index",  # f(x), f(x)[i]
     "imaginary",  # complex unit  i
+    "hole",  # {x} in a def-syntax template, gone after expand_macros
 ]
 
 StmtTag = Literal[
@@ -41,6 +43,8 @@ StmtTag = Literal[
     "expr",  # expr                  -> (tag, expr, lineno)
     "func_def",  # def f(...)            -> (tag, name)
     "class_def",  # class C(...)          -> (tag, name)
+    "syntax_def",  # def-syntax ...        -> (tag, name), removed by
+    #                                         expand_macros
     "for_loop",  # for i: ...          -> (tag, var, [body], [arrays], lineno)
     "for_loop_range",  # for i: ℕ(n) / ℕ(s,e): -> (tag, var, start, end,
     #                                                 [body], lineno)
@@ -511,6 +515,30 @@ def _has_complex(node: ASTNode) -> bool:
     return False
 
 
+def constant_for_expr(node: ASTNode) -> tuple[list, str] | None:
+    """Sizes and value of a ``for`` expression whose body is a number, or
+    a nested one, ``for i : ℕ(n) → for j : ℕ(m) → 0.0``. Its loop
+    variables are never read, so it is ``torch.full((n, m), 0.0)``.
+
+    Examples
+    --------
+    >>> zeros = ("for_expr", "i", ("var", "n"),
+    ...          ("for_expr", "j", ("num", 3), ("num", 0.0)))
+    >>> constant_for_expr(zeros)
+    ([('var', 'n'), ('num', 3)], '0.0')
+    >>> constant_for_expr(("for_expr", "i", ("num", 3), ("var", "i"))) is None
+    True
+    """
+    sizes = []
+    while isinstance(node, tuple) and node and node[0] == "for_expr":
+        sizes.append(node[2])
+        node = node[3]
+    if not sizes or not (isinstance(node, tuple) and node
+                         and node[0] == "num"):
+        return None
+    return sizes, str(float(node[1]))
+
+
 def ast_to_torch_expr(node: ASTNode,
                       indent: int = 0,
                       current_loop_var: str | set[str] | None = None,
@@ -882,6 +910,14 @@ def ast_to_torch_expr(node: ASTNode,
             return "i"
         # Use torch.tensor(1j) so it can be used with torch.exp
         return "torch.tensor(1j)"
+
+    elif op == "for_expr" and (folded := constant_for_expr(node)):
+        # for i : ℕ(n) → for j : ℕ(m) → 0.0, every element is the same
+        sizes, value = folded
+        shape = ", ".join(
+            f"int({ast_to_torch_expr(size, indent, current_loop_var)})"
+            for size in sizes)
+        return f"torch.full(({shape}, ), {value}, device=DEVICE)"
 
     elif op == "for_expr":
         # active_vars accumulates all enclosing loop var names
@@ -2092,18 +2128,24 @@ def build_unified_ast(
     {}
     """
     unified: dict[str, Any] = {"functions": {}, "classes": {}, "program": []}
+    macros: dict[str, dict] = {}
 
-    # Extract functions and classes from symbol table
+    # Extract functions, classes and macros from symbol table
     for name, entry in symbol_table.items():
         if entry["type"] == "function":
             unified["functions"][name] = entry["value"]
         elif entry["type"] == "class":
             unified["classes"][name] = with_implicit_this_calls(entry["value"])
+        elif entry["type"] == "macro":
+            macros[name] = entry["value"]
 
     # Add program statements
     for stmt in program_ast:
         if stmt is not None:
             unified["program"].append(stmt)
+
+    # Expand def-syntax macros, CIC elaborates the expanded AST
+    expand_macros(unified, macros)
 
     if print_ast:
         print("\n=== UNIFIED AST ===")
