@@ -8,8 +8,7 @@ from physika.runtime import compute_grad
 
 # === Functions ===
 def δ(a, b):
-    w = (1.0 - torch.abs((a - b) if isinstance((a - b), torch.Tensor) else torch.tensor(float((a - b)))))
-    return ((w + torch.abs(w if isinstance(w, torch.Tensor) else torch.tensor(float(w)))) / 2.0)
+    return max(0.0, (1.0 - torch.abs((a - b) if isinstance((a - b), torch.Tensor) else torch.tensor(float((a - b))))))
 
 def mv3(M, v, n_space=None):
     if n_space is None:
@@ -39,15 +38,19 @@ def cross3(a, b, n_space=None):
 
 def rot_axis(axis, q):
     K = skew(axis)
-    return ((I3 + (torch.sin(q if isinstance(q, torch.Tensor) else torch.tensor(float(q))) * K)) + ((1.0 - torch.cos(q if isinstance(q, torch.Tensor) else torch.tensor(float(q)))) * (K @ K)))
+    return ((I + (torch.sin(q if isinstance(q, torch.Tensor) else torch.tensor(float(q))) * K)) + ((1.0 - torch.cos(q if isinstance(q, torch.Tensor) else torch.tensor(float(q)))) * (K @ K)))
 
-def rot_rpy(a):
-    return ((rot_axis(torch.tensor([0.0, 0.0, 1.0], device=DEVICE), a[int(2)]) @ rot_axis(torch.tensor([0.0, 1.0, 0.0], device=DEVICE), a[int(1)])) @ rot_axis(torch.tensor([1.0, 0.0, 0.0], device=DEVICE), a[int(0)]))
+def rot_rpy(α, β, γ):
+    R_z = rot_axis(e_z, γ)
+    n_space = 3
+    R_y = rot_axis(e_y, β)
+    R_x = rot_axis(e_x, α)
+    return ((R_z @ R_y) @ R_x)
 
 def join6(w, v):
     n_space = int(w.shape[0])
     out = torch.zeros(int(n_spatial), device=DEVICE)
-    out[int(0):int(n_space)] = w
+    out[:int(n_space)] = w
     out[int(n_space):int(n_spatial)] = v
     return out
 
@@ -71,13 +74,9 @@ def crm(v):
     n_spatial = int(v.shape[0])
     return block6(skew(v[int(0):int(n_space)]), Z3, skew(v[int(n_space):int(n_spatial)]), skew(v[int(0):int(n_space)]))
 
-def crf(v):
-    Vm = crm(v)
-    return torch.transpose(Vm, 0, 1)
-
 def moved(m, c, E, r):
     X = X_motion(E, r)
-    return ((torch.transpose(X, 0, 1) @ spatial_inertia(m, c, (Ic_urdf * I3), I3)) @ X)
+    return ((torch.transpose(X, 0, 1) @ spatial_inertia(m, c, (Ic_urdf * I), I)) @ X)
 
 def rot(F, k, n_frames=None, n_space=None):
     if n_frames is None:
@@ -96,38 +95,33 @@ def org(F, k, n_frames=None, n_space=None):
 def clipv(x, h):
     return ((torch.abs((x + h) if isinstance((x + h), torch.Tensor) else torch.tensor(float((x + h)))) - torch.abs((x - h) if isinstance((x - h), torch.Tensor) else torch.tensor(float((x - h))))) / 2.0)
 
-def box_contact(F, k, pb):
+def box_contact(F, k, p):
     n_space = int(F.shape[1]) - 1
     Rm = rot(F, k)
-    c = org(F, k)
-    rel = mv3(torch.transpose(Rm, 0, 1), (pb - c))
-    cp = torch.stack([clipv(rel[int(i)], box_h[int(i)]) for _fi_i in range(int(n_space)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
-    diff = (rel - cp)
+    o = org(F, k)
+    ρ = mv3(torch.transpose(Rm, 0, 1), (p - o))
+    κ = torch.stack([clipv(ρ[int(i)], box_h[int(i)]) for _fi_i in range(int(n_space)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+    diff = (ρ - κ)
     ln = torch.sqrt((diff @ diff) if isinstance((diff @ diff), torch.Tensor) else torch.tensor(float((diff @ diff))))
-    Rd = mv3(Rm, diff)
-    nbx = ((-Rd) / ln)
-    pa = (mv3(Rm, cp) + c)
-    dist = (ln - r_ball)
-    pbw = (pa - (dist * nbx))
+    n = ((-mv3(Rm, diff)) / ln)
+    y_A = (mv3(Rm, κ) + o)
+    d = (ln - r_ball)
+    y_B = (y_A - (d * n))
     out = torch.zeros(int(n_cd), device=DEVICE)
-    out[int(0)] = dist
-    out[int(1):int((1 + n_space))] = nbx
-    out[int((1 + n_space)):int((1 + (2 * n_space)))] = pa
-    out[int((1 + (2 * n_space))):int(n_cd)] = pbw
+    out[int(0)] = d
+    out[int(cd_n):int(cd_a)] = n
+    out[int(cd_a):int(cd_b)] = y_A
+    out[int(cd_b):int(n_cd)] = y_B
     return out
 
 def friction_dir(nb, lat, ll, tol):
     n_space = int(nb.shape[0])
     fr = torch.stack([(lat[int(i)] / (ll + eps_dir)) for _fi_i in range(int(n_space)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
     if ll < tol:
+        t = cross3(e_z, nb)
         if (nb[int(2)] * nb[int(2)]) > 0.5:
-            a = ((nb[int(1)] * nb[int(1)]) + (nb[int(2)] * nb[int(2)]))
-            kk = (1.0 / torch.sqrt(a if isinstance(a, torch.Tensor) else torch.tensor(float(a))))
-            fr = torch.stack([((δ(i, 1) * ((-nb[int(2)]) * kk)) + (δ(i, 2) * (nb[int(1)] * kk))) for _fi_i in range(int(n_space)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
-        else:
-            a2 = ((nb[int(0)] * nb[int(0)]) + (nb[int(1)] * nb[int(1)]))
-            k2 = (1.0 / torch.sqrt(a2 if isinstance(a2, torch.Tensor) else torch.tensor(float(a2))))
-            fr = torch.stack([((δ(i, 0) * ((-nb[int(1)]) * k2)) + (δ(i, 1) * (nb[int(0)] * k2))) for _fi_i in range(int(n_space)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+            t = cross3(e_x, nb)
+        fr = (t / torch.sqrt((t @ t) if isinstance((t @ t), torch.Tensor) else torch.tensor(float((t @ t)))))
     return fr
 
 def pgs(A, b):
@@ -192,26 +186,19 @@ class Panda(nn.Module):
         q_dot = torch.as_tensor(q_dot, device=DEVICE).float()
         τ = torch.as_tensor(τ, device=DEVICE).float()
         gr = torch.as_tensor(gr, device=DEVICE).float()
-        X = torch.zeros(int(n_joints), int(n_spatial), int(n_spatial), device=DEVICE)
-        IA = torch.zeros(int(n_joints), int(n_spatial), int(n_spatial), device=DEVICE)
-        S = torch.zeros(int(n_joints), int(n_spatial), device=DEVICE)
-        cc = torch.zeros(int(n_joints), int(n_spatial), device=DEVICE)
+        X = torch.stack([self.joint_transform(q, i) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+        S = torch.stack([self.joint_axis(i) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+        IA = self.Is
         v = torch.zeros(int(n_frames), int(n_spatial), device=DEVICE)
         pA = torch.zeros(int(n_joints), int(n_spatial), device=DEVICE)
         a = torch.zeros(int(n_frames), int(n_spatial), device=DEVICE)
-        z3 = torch.zeros(int(n_space), device=DEVICE)
         q_dd = torch.zeros(int(n_joints), device=DEVICE)
         for i in range(int(0), int(n_joints)):
-            Xi = self.joint_transform(q, i)
-            Si = self.joint_axis(i)
-            vJ = (q_dot[int(i)] * Si)
-            vi = (mv6(Xi, v[int(self.parent[int(i)])]) + vJ)
-            X[int(i)] = Xi
-            S[int(i)] = Si
+            vi = (mv6(X[int(i)], v[int(self.parent[int(i)])]) + (q_dot[int(i)] * S[int(i)]))
             v = torch.stack([(v[int(k)] + (δ(i, k) * vi)) for _fi_k in range(int(n_frames)) for k in [torch.tensor(float(_fi_k), device=DEVICE)]])
-            cc[int(i)] = mv6(crm(vi), vJ)
-            IA[int(i)] = self.Is[int(i)]
-            pA[int(i)] = (-mv6(crf(vi), mv6(self.Is[int(i)], vi)))
+            Vm = crm(vi)
+            pA[int(i)] = (-mv6(torch.transpose(Vm, 0, 1), mv6(self.Is[int(i)], vi)))
+        cc = torch.stack([mv6(crm(v[int(i)]), (q_dot[int(i)] * S[int(i)])) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
         for t in range(int(0), int(n_joints)):
             j = ((n_joints - 1) - t)
             Uj = mv6(IA[int(j)], S[int(j)])
@@ -222,7 +209,7 @@ class Panda(nn.Module):
             Xc = X[int(j)]
             IA = torch.stack([(IA[int(k)] + (δ(self.parent[int(j)], k) * ((torch.transpose(Xc, 0, 1) @ Ia) @ Xc))) for _fi_k in range(int(n_joints)) for k in [torch.tensor(float(_fi_k), device=DEVICE)]])
             pA = torch.stack([(pA[int(k)] + (δ(self.parent[int(j)], k) * mv6(torch.transpose(Xc, 0, 1), pa))) for _fi_k in range(int(n_joints)) for k in [torch.tensor(float(_fi_k), device=DEVICE)]])
-        a[int(n_joints)] = join6(z3, (-gr))
+        a[int(n_joints)] = join6(torch.zeros(int(n_space), device=DEVICE), (-gr))
         for i in range(int(0), int(n_joints)):
             a1 = (mv6(X[int(i)], a[int(self.parent[int(i)])]) + cc[int(i)])
             Ui = mv6(IA[int(i)], S[int(i)])
@@ -237,7 +224,7 @@ class Panda(nn.Module):
         n_space = int(self.axis.shape[1])
         q = torch.as_tensor(q, device=DEVICE).float()
         F = torch.zeros(int(n_frames), int((n_space + 1)), int(n_space), device=DEVICE)
-        F[int(n_joints), int(0):int(n_space)] = I3
+        F[int(n_joints), int(0):int(n_space)] = I
         for i in range(int(0), int(n_joints)):
             Rp = rot(F, self.parent[int(i)])
             Ri = ((Rp @ self.ET[int(i)]) @ rot_axis(self.axis[int(i)], (q[int(i)] * (1.0 - self.jt[int(i)]))))
@@ -295,10 +282,10 @@ class Throw(nn.Module):
         wb = torch.as_tensor(wb, device=DEVICE).float()
         out = torch.zeros(int(2), int(n_cols), device=DEVICE)
         if cd[int(0)] < 0.0:
-            nb = cd[int(1):int((1 + n_space))]
-            Jc = self.arm.point_jacobian(F, link, cd[int((1 + n_space)):int((1 + (2 * n_space)))])
+            nb = cd[int(cd_n):int(cd_a)]
+            Jc = self.arm.point_jacobian(F, link, cd[int(cd_a):int(cd_b)])
             va = torch.stack([torch.sum(torch.stack([(Jc[int(j), int(a)] * qd[int(j)]) for _fi_j in range(int(n_joints)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]]) if isinstance(torch.stack([(Jc[int(j), int(a)] * qd[int(j)]) for _fi_j in range(int(n_joints)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]]), torch.Tensor) else torch.tensor(float(torch.stack([(Jc[int(j), int(a)] * qd[int(j)]) for _fi_j in range(int(n_joints)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]])))) for _fi_a in range(int(n_space)) for a in [torch.tensor(float(_fi_a), device=DEVICE)]])
-            rb = (cd[int((1 + (2 * n_space))):int(n_cd)] - pb)
+            rb = (cd[int(cd_b):int(n_cd)] - pb)
             rel = ((va - vb) - cross3(wb, rb))
             nrv = (nb @ rel)
             lat = (rel - (nrv * nb))
@@ -307,10 +294,10 @@ class Throw(nn.Module):
             b_f = (-(fr @ rel))
             out[int(0), int(0):int(n_joints)] = torch.stack([torch.sum(torch.stack([(Jc[int(j), int(a)] * nb[int(a)]) for _fi_a in range(int(n_space)) for a in [torch.tensor(float(_fi_a), device=DEVICE)]]) if isinstance(torch.stack([(Jc[int(j), int(a)] * nb[int(a)]) for _fi_a in range(int(n_space)) for a in [torch.tensor(float(_fi_a), device=DEVICE)]]), torch.Tensor) else torch.tensor(float(torch.stack([(Jc[int(j), int(a)] * nb[int(a)]) for _fi_a in range(int(n_space)) for a in [torch.tensor(float(_fi_a), device=DEVICE)]])))) for _fi_j in range(int(n_joints)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]])
             out[int(1), int(0):int(n_joints)] = torch.stack([torch.sum(torch.stack([(Jc[int(j), int(a)] * fr[int(a)]) for _fi_a in range(int(n_space)) for a in [torch.tensor(float(_fi_a), device=DEVICE)]]) if isinstance(torch.stack([(Jc[int(j), int(a)] * fr[int(a)]) for _fi_a in range(int(n_space)) for a in [torch.tensor(float(_fi_a), device=DEVICE)]]), torch.Tensor) else torch.tensor(float(torch.stack([(Jc[int(j), int(a)] * fr[int(a)]) for _fi_a in range(int(n_space)) for a in [torch.tensor(float(_fi_a), device=DEVICE)]])))) for _fi_j in range(int(n_joints)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]])
-            out[int(0), int(n_joints):int((n_joints + n_space))] = cross3(rb, nb)
-            out[int(0), int((n_joints + n_space)):int((n_joints + n_ball))] = nb
-            out[int(1), int(n_joints):int((n_joints + n_space))] = cross3(rb, fr)
-            out[int(1), int((n_joints + n_space)):int((n_joints + n_ball))] = fr
+            out[int(0), int(n_joints):int(dl_v)] = cross3(rb, nb)
+            out[int(0), int(dl_v):int(n_dl)] = nb
+            out[int(1), int(n_joints):int(dl_v)] = cross3(rb, fr)
+            out[int(1), int(dl_v):int(n_dl)] = fr
             out[int(0), int((n_cols - 1))] = b_n
             out[int(1), int((n_cols - 1))] = b_f
         return out
@@ -323,7 +310,7 @@ class Throw(nn.Module):
         pb = torch.as_tensor(pb, device=DEVICE).float()
         vb = torch.as_tensor(vb, device=DEVICE).float()
         wb = torch.as_tensor(wb, device=DEVICE).float()
-        res = torch.zeros(int((n_joints + n_ball)), device=DEVICE)
+        res = torch.zeros(int(n_dl), device=DEVICE)
         F = self.arm.frames(q)
         touching = 0.0
         c = torch.zeros(int(n_fingers), int(n_cd), device=DEVICE)
@@ -350,7 +337,7 @@ class Throw(nn.Module):
             cf[int(0):int(n_fingers)] = x[int(0):int(n_fingers)]
             cf[int(n_fingers):int(n_rows)] = x[int(0):int(n_fingers)]
             res[int(0):int(n_joints)] = torch.stack([torch.sum(torch.stack([(W[int(r), int(j)] * cf[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]) if isinstance(torch.stack([(W[int(r), int(j)] * cf[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]), torch.Tensor) else torch.tensor(float(torch.stack([(W[int(r), int(j)] * cf[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]])))) for _fi_j in range(int(n_joints)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]])
-            res[int(n_joints):int((n_joints + n_ball))] = torch.stack([((-Mb_inv[int(k)]) * torch.sum(torch.stack([(rb[int(r), int(k)] * x[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]) if isinstance(torch.stack([(rb[int(r), int(k)] * x[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]), torch.Tensor) else torch.tensor(float(torch.stack([(rb[int(r), int(k)] * x[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]))))) for _fi_k in range(int(n_ball)) for k in [torch.tensor(float(_fi_k), device=DEVICE)]])
+            res[int(n_joints):int(n_dl)] = torch.stack([((-Mb_inv[int(k)]) * torch.sum(torch.stack([(rb[int(r), int(k)] * x[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]) if isinstance(torch.stack([(rb[int(r), int(k)] * x[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]), torch.Tensor) else torch.tensor(float(torch.stack([(rb[int(r), int(k)] * x[int(r)]) for _fi_r in range(int(n_rows)) for r in [torch.tensor(float(_fi_r), device=DEVICE)]]))))) for _fi_k in range(int(n_ball)) for k in [torch.tensor(float(_fi_k), device=DEVICE)]])
         return res
 
     def step(self, z, τ):
@@ -361,28 +348,28 @@ class Throw(nn.Module):
         τ = torch.as_tensor(τ, device=DEVICE).float()
         q = z[int(0):int(n_joints)]
         q_dot = z[int(n_joints):int(z_ball)]
-        p = z[int(z_ball):int((z_ball + n_space))]
-        v = z[int((z_ball + n_space)):int((z_ball + (2 * n_space)))]
-        ω = z[int((z_ball + (2 * n_space))):int((z_ball + (3 * n_space)))]
+        p = z[int(i_p):int(i_v)]
+        v = z[int(i_v):int(i_ω)]
+        ω = z[int(i_ω):int(n_z)]
         gv = g
         q_dot_free = (q_dot + (Δt * self.arm.q_ddot(q, q_dot, τ, gv)))
         v_free = (v + (Δt * g))
         dl = self.contact_delta(q, q_dot_free, p, v_free, ω)
         q_dot_new = (q_dot_free + dl[int(0):int(n_joints)])
-        v_new = (v_free + dl[int((n_joints + n_space)):int((n_joints + n_ball))])
+        v_new = (v_free + dl[int(dl_v):int(n_dl)])
         q_new = (q + (Δt * q_dot_new))
         z_new = torch.zeros(int(n_z), device=DEVICE)
         z_new[int(0):int(n_joints)] = torch.stack([(q_new[int(i)] + (clampable[int(i)] * (clipv(q_new[int(i)], joint_limit) - q_new[int(i)]))) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
         z_new[int(n_joints):int(z_ball)] = q_dot_new
-        z_new[int(z_ball):int((z_ball + n_space))] = (p + (Δt * v_new))
-        z_new[int((z_ball + n_space)):int((z_ball + (2 * n_space)))] = v_new
-        z_new[int((z_ball + (2 * n_space))):int((z_ball + (3 * n_space)))] = (ω + dl[int(n_joints):int((n_joints + n_space))])
+        z_new[int(i_p):int(i_v)] = (p + (Δt * v_new))
+        z_new[int(i_v):int(i_ω)] = v_new
+        z_new[int(i_ω):int(n_z)] = (ω + dl[int(n_joints):int(dl_v)])
         return z_new
 
     def end_position(self, z):
         this = self
         z = torch.as_tensor(z, device=DEVICE).float()
-        return z[int(z_ball):int((z_ball + n_space))]
+        return z[int(i_p):int(i_v)]
 
     def loss(self, z):
         this = self
@@ -408,17 +395,28 @@ n_fingers = 2
 fingers = (n_joints - n_fingers)
 n_frames = (n_joints + 1)
 n_ball = n_spatial
-n_cd = (1 + (3 * n_space))
+cd_n = 1
+cd_a = (cd_n + n_space)
+cd_b = (cd_a + n_space)
+n_cd = (cd_b + n_space)
 n_rows = (2 * n_fingers)
-n_cols = ((n_joints + n_ball) + 1)
+n_dl = (n_joints + n_ball)
+dl_v = (n_joints + n_space)
+n_cols = (n_dl + 1)
 z_ball = (2 * n_joints)
 n_z = (z_ball + (3 * n_space))
+i_p = z_ball
+i_v = (i_p + n_space)
+i_ω = (i_v + n_space)
 Δt = 0.01
 g = torch.stack([torch.as_tensor(0.0), torch.as_tensor(0.0), torch.as_tensor(((-1.0) / 980.0))])
 p_0 = torch.tensor([0.090644, (-0.008667), 0.82423], device=DEVICE)
 q_0 = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.02, 0.02], device=DEVICE)
-I3 = torch.tensor([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], device=DEVICE)
+I = torch.tensor([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], device=DEVICE)
 Z3 = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], device=DEVICE)
+e_x = torch.tensor([1.0, 0.0, 0.0], device=DEVICE)
+e_y = torch.tensor([0.0, 1.0, 0.0], device=DEVICE)
+e_z = torch.tensor([0.0, 0.0, 1.0], device=DEVICE)
 parent = torch.tensor([(-1.0), 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0], device=DEVICE)
 jt = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0], device=DEVICE)
 axis = torch.tensor([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, (-1.0), 0.0]], device=DEVICE)
@@ -434,17 +432,17 @@ gt_rpy = torch.tensor([0.0, 0.0, 0.0], device=DEVICE)
 hand_com = torch.tensor([0.0, 0.0, 0.04], device=DEVICE)
 zero_com = torch.tensor([0.0, 0.0, 0.0], device=DEVICE)
 hand_mass, zero_mass = 0.81, 0.0
-E1 = rot_rpy(fx_rpy[int(0)])
-Eh = (E1 @ rot_rpy(fx_rpy[int(1)]))
+E1 = rot_rpy(fx_rpy[int(0), int(0)], fx_rpy[int(0), int(1)], fx_rpy[int(0), int(2)])
+Eh = (E1 @ rot_rpy(fx_rpy[int(1), int(0)], fx_rpy[int(1), int(1)], fx_rpy[int(1), int(2)]))
 rh = (fx_xyz[int(0)] + mv3(E1, fx_xyz[int((1 + 0))], 3))
-Eg = (Eh @ rot_rpy(gt_rpy))
+Eg = (Eh @ rot_rpy(gt_rpy[int(0)], gt_rpy[int(1)], gt_rpy[int(2)]))
 rg = (rh + mv3(Eh, gt_xyz, 3))
-ET = torch.stack([rot_rpy(rpy[int(i)]) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+ET = torch.stack([rot_rpy(rpy[int(i), int(0)], rpy[int(i), int(1)], rpy[int(i), int(2)]) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
 rT = torch.stack([xyz[int(i)] for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
 for f in range(int(0), int(n_fingers)):
     ET[int((fingers + f))] = (Eh @ ET[int((fingers + f))])
     rT[int((fingers + f))] = (rh + mv3(Eh, xyz[int((fingers + f))]))
-Is = torch.stack([(spatial_inertia(mass[int(i)], com[int(i)], (Ic_urdf * I3), I3) + (δ(i, hand_body) * ((moved(zero_mass, zero_com, E1, fx_xyz[int(0)]) + moved(hand_mass, hand_com, Eh, rh)) + moved(zero_mass, zero_com, Eg, rg)))) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+Is = torch.stack([(spatial_inertia(mass[int(i)], com[int(i)], (Ic_urdf * I), I) + (δ(i, hand_body) * ((moved(zero_mass, zero_com, E1, fx_xyz[int(0)]) + moved(hand_mass, hand_com, Eh, rh)) + moved(zero_mass, zero_com, Eg, rg)))) for _fi_i in range(int(n_joints)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
 panda = Panda(parent, jt, axis, ET, rT, Is).to(DEVICE)
 r_ball, m_ball, I_ball = 0.01, 0.05, 1.0
 box_h = torch.tensor([0.01, 0.01, 0.05], device=DEVICE)
@@ -461,7 +459,7 @@ lr, β_1, β_2, ε = 0.001, 0.9, 0.999, 1e-08
 epochs = 3
 z0 = torch.zeros(int(n_z), device=DEVICE)
 z0[int(0):int(n_joints)] = q_0
-z0[int(z_ball):int((z_ball + n_space))] = p_0
+z0[int(i_p):int(i_v)] = p_0
 F0 = panda.frames(q_0)
 print(print(org(F0, 6)))
 c_1 = box_contact(F0, fingers, p_0)

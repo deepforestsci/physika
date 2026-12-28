@@ -6,13 +6,13 @@ In this tutorial we implement the Franka Panda ball throw from the paper [Qiao20
 Introduction
 ------------
 
-The Franka Panda is a robot arm. It has seven joints that turn, and in its hand two fingers that slide, so nine joints in all. A ball sits between the fingers, and the task is to throw it so that it lands on a target point.
+The Franka Panda is a robot arm. It bends in seven places, like a shoulder, an elbow and a wrist, and each place is called a joint. The hand has two fingers that slide in and out, which makes two more joints, nine in all. A ball sits between the fingers, and the task is to throw it onto a target point.
 
 All we control is the torque at each joint, at every small step of time. A torque makes a link of the arm accelerate, the acceleration changes how fast it moves, and that changes where it is. Because the links are joined in a chain, a torque at the shoulder moves the whole arm.
 
 The fingers hold the ball by pushing on it, and friction keeps it from slipping. Once the arm swings and the ball leaves the hand, only gravity acts on it.
 
-We write all of this in Physika, step by step. A throw is scored by its loss, the distance between the point where the ball ends up and the target, divided by :math:`\sqrt{3}`. To improve the throw we need the gradient of this loss with respect to every torque, which tells us how the loss changes when one torque changes. The authors of that paper, Qiao et al., worked this gradient out by hand. Here a single call to ``∇`` computes it from the Physika code, and Adam uses it to update the torques.
+We write all of this in Physika, step by step. A throw is scored by its loss, the distance between the point where the ball ends up and the target, divided by :math:`\sqrt{3}`. To improve the throw we need the gradient of this loss with respect to every torque, which tells us how the loss changes when one torque changes. The gradient was worked out by hand in [Qiao2021]_. Here a single call to ``∇`` computes it from the Physika code, and Adam uses it to update the torques.
 
 The video below is the throw our Physika code produces, replayed in the MeshCat 3D viewer.
 
@@ -24,7 +24,21 @@ The video below is the throw our Physika code produces, replayed in the MeshCat 
     </video>
     </div>
 
-.. centered:: Figure 1: The throw from [Qiao2021]_ computed by the Physika code on this page, replayed in the MeshCat 3D viewer. The blue ball leaves the fingers and flies toward the red target. Table 1 compares this motion with the code released with the paper [DiffArticulated]_.
+.. centered:: Figure 1: The throw from [Qiao2021]_ computed by the Physika code on this page, replayed in the MeshCat 3D viewer. The blue ball leaves the fingers and flies toward the red target. Table 5 compares this motion with the code released with the paper [DiffArticulated]_.
+
+To reproduce the video, run the full 10 s throw once (1000 steps of 0.01 s) and play it back in MeshCat.
+
+1. Run the throw with the authors' torque table. Physika saves the joint angles and the ball position at every step::
+
+     python run_throw.py panda_throw.phyk authors_throw.npz physika_run.npz
+
+2. Install the viewer::
+
+     pip install meshcat trimesh pin
+
+3. Play it back. MeshCat opens in your browser and shows the throw once. The ``data`` folder comes from the released code [DiffArticulated]_ and holds the Panda meshes::
+
+     python view_throw_record.py <path to released code>/data physika_run.npz
 
 We start with the robot's data.
 
@@ -49,13 +63,13 @@ The Panda has a fixed base, seven turning joints that make up the arm, and a han
 
 ``n_space`` is 3, the number of entries of a point in space, and ``n_spatial`` is 6, the number of entries of a spatial vector, which stacks two of them. They replace the plain 3 and 6 wherever a size is meant. Every array below has one row per joint, with values copied from ``panda.urdf``.
 
-- ``parent``: ℝ[n_joints]: the joint before joint ``i``, with -1 for the fixed base. The arm is a plain chain, and both fingers hang from joint 6.
-- ``jt``: ℝ[n_joints]: 0 for a joint that turns about its axis, 1 for one that slides along it.
-- ``axis``: ℝ[n_joints, n_space]: the direction it turns about or slides along. The arm joints use z, the fingers y and -y.
-- ``xyz``: ℝ[n_joints, n_space]: a shift in metres from the parent to the joint.
-- ``rpy``: ℝ[n_joints, n_space]: the turn from the parent, as a roll about x, a pitch about y and a yaw about z.
-- ``mass``: ℝ[n_joints]: mass of the link in kilograms.
-- ``com``: ℝ[n_joints, n_space]: centre of mass of the link, the point where it balances.
+- ``parent: ℝ[n_joints]:`` the joint before joint ``i``, with -1 for the fixed base. The arm is a plain chain, and both fingers hang from joint 6.
+- ``jt: ℝ[n_joints]:`` 0 for a joint that turns about its axis, 1 for one that slides along it.
+- ``axis: ℝ[n_joints, n_space]:`` the direction it turns about or slides along. The arm joints use z, the fingers y and -y.
+- ``xyz: ℝ[n_joints, n_space]:`` a shift in metres from the parent to the joint.
+- ``rpy: ℝ[n_joints, n_space]:`` the turn from the parent, as a roll about x, a pitch about y and a yaw about z.
+- ``mass: ℝ[n_joints]:`` mass of the link in kilograms.
+- ``com: ℝ[n_joints, n_space]:`` centre of mass of the link, the point where it balances.
 
 ``n_fingers`` is 2 and ``fingers`` is 7, the index of the first finger, because the fingers are the last two joints.
 
@@ -63,7 +77,26 @@ The Panda has a fixed base, seven turning joints that make up the arm, and a han
 
    All angles are in radians. The value 1.5708 is a quarter turn, 90 degrees.
 
-The numbers are the dimensions of the real robot. Joint 0 sits 0.333 m above the base, the upper arm is 0.316 m long, and the forearm is 0.384 m long, with small sideways steps of 0.0825 m at the elbow and 0.088 m at the wrist. These match the dimensions Franka publishes for the Panda [FrankaDocs]_. Every arm joint spins about the z axis of its own link, and ``rpy`` says how that link is turned relative to the link before it. With no turns, every joint would spin about a vertical line and the arm could only move in a flat plane. A quarter turn about x tips an axis onto its side, so the next joint bends the arm another way. This is why ``rpy`` is 0 or a quarter turn, with alternating signs, the pattern in Franka's table. ``mass`` and ``com`` are the rounded numbers given in the URDF.
+The numbers are the dimensions of the real robot. Table 1 lists the lengths in ``xyz``, and they match the dimensions Franka publishes for the Panda [FrankaDocs]_.
+
+.. list-table:: Table 1: Lengths of the Panda arm.
+    :header-rows: 1
+    :widths: 60 40
+
+    * - Joint
+      - Length
+    * - 0, height above the base
+      - 0.333 m
+    * - 2, upper arm
+      - 0.316 m
+    * - 3, sideways step at the elbow
+      - 0.0825 m
+    * - 4, forearm
+      - 0.384 m
+    * - 6, sideways step at the wrist
+      - 0.088 m
+
+Every arm joint spins about the z axis of its own link, and ``rpy`` says how that link is turned relative to the link before it. With no turns, every joint would spin about a vertical line and the arm could only move in a flat plane. A quarter turn about x tips an axis onto its side, so the next joint bends the arm another way. This is why ``rpy`` is 0 or a quarter turn, with alternating signs, the pattern in Franka's table. ``mass`` and ``com`` are the rounded numbers given in the URDF.
 
 For example, joint 0, the shoulder, has parent -1, so it sits on the base, at ``xyz[0] = [0, 0, 0.333]``. An axis is written as three numbers, the amounts along x, y and z, so its axis ``[0, 0, 1]`` is the z axis, pointing straight up, and joint 0 spins the whole arm. Joint 1 sits at the same point, but ``rpy[1]`` starts with -1.5708, a quarter turn about x, which lays its z axis on its side. Joint 1 then swings the arm forward and back instead of spinning it. The two fingers have axes ``[0, 1, 0]`` and ``[0, -1, 0]``, one along y and one against it, so they slide in opposite directions and open and close on the ball.
 
@@ -77,12 +110,15 @@ The arm is a chain of links, each turned and shifted relative to the one before 
 Small Helpers
 ~~~~~~~~~~~~~
 
-The 3×3 identity :math:`I` and the 3×3 matrix of zeros come first. Several names of one type can share a line, with the values matched to them in order, but not when the size is a name like ``n_space`` and the values are written out, so ``I3`` and ``Z3`` get a line each.
+The 3×3 identity :math:`I`, the 3×3 matrix of zeros and the unit vectors ``e_x``, ``e_y`` and ``e_z`` along the axes come first. The identity leaves any vector unchanged when it multiplies it, and each unit vector has length 1 and points along one axis.
 
 .. code-block:: text
 
-    I3: ℝ[n_space, n_space] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    I: ℝ[n_space, n_space] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
     Z3: ℝ[n_space, n_space] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    e_x: ℝ[n_space] = [1.0, 0.0, 0.0]
+    e_y: ℝ[n_space] = [0.0, 1.0, 0.0]
+    e_z: ℝ[n_space] = [0.0, 0.0, 1.0]
 
 ``δ`` is a switch. It is 1 when two numbers are equal and 0 when they are different whole numbers.
 
@@ -93,10 +129,7 @@ The 3×3 identity :math:`I` and the 3×3 matrix of zeros come first. Several nam
 .. code-block:: text
 
     def δ(a: ℝ, b: ℝ): ℝ:
-        w: ℝ = 1.0 - |a - b|
-        return (w + |w|) / 2.0
-
-``w`` is :math:`1 - |a - b|` and :math:`(w + |w|)/2` is :math:`\max(0, w)`, so ``δ(3.0, 3.0)`` is 1.0 and ``δ(3.0, 6.0)`` is 0.0. Later sections use it to pick one entry out of an array inside an expression, for example to add the hand to link 6 and to no other link. The section on gradients gives a second use.
+        return max(0.0, 1.0 - |a - b|)
 
 The product of a matrix :math:`M` and a vector :math:`v` is
 
@@ -112,7 +145,7 @@ The product of a matrix :math:`M` and a vector :math:`v` is
     def mv6(M: ℝ[n_spatial, n_spatial], v: ℝ[n_spatial]): ℝ[n_spatial]:
         return for i:ℕ(n_spatial) → ∑(for j:ℕ(n_spatial) → M[i, j] * v[j])
 
-The arm is a chain of links, and finding where the hand ends up means working from one link to the next, where each step is a matrix times a vector. ``mv3`` is for a point in space, which takes ``n_space`` numbers, x, y and z. ``mv6`` is for the motion of a link, which takes ``n_spatial``, three for how fast it turns and three for how fast it moves along. Both sizes are named constants, like the nine joints, ``n_joints``, and are set once at the top of the code.
+The arm is a chain of links, and finding where the hand ends up means working from one link to the next, where each step is a matrix times a vector. ``mv3`` multiplies a matrix by a vector of three numbers, such as the x, y and z of a point. ``mv6`` does the same with six numbers, three for how fast a link turns and three for how fast it moves along.
 
 Rotations
 ~~~~~~~~~
@@ -160,9 +193,9 @@ A turn by an angle :math:`q` about a unit axis :math:`n` has the matrix
 
     def rot_axis(axis: ℝ[n_space], q: ℝ): ℝ[n_space, n_space]:
         K: ℝ[n_space, n_space] = skew(axis)
-        return I3 + sin(q) * K + (1.0 - cos(q)) * (K @ K)
+        return I + sin(q) * K + (1.0 - cos(q)) * (K @ K)
 
-The code is the formula term by term, with ``K @ K`` for :math:`K^2`. The ``@`` works for a matrix times a matrix, and only a matrix times a vector needs ``mv3``. For the z axis and a quarter turn, :math:`\sin q = 1` and :math:`\cos q = 0`, so :math:`R = I + K + K^2`. Its rows are ``[0, -1, 0]``, ``[1, 0, 0]`` and ``[0, 0, 1]``, and it turns ``[1, 0, 0]`` into ``[0, 1, 0]``. A vector along :math:`n` does not move, since :math:`K n = 0`.
+For the z axis and a quarter turn, :math:`\sin q = 1` and :math:`\cos q = 0`, so :math:`R = I + K + K^2`. Its rows are ``[0, -1, 0]``, ``[1, 0, 0]`` and ``[0, 0, 1]``, and it turns ``[1, 0, 0]`` into ``[0, 1, 0]``. A vector along :math:`n` does not move, since :math:`K n = 0`.
 
 The URDF gives the turn of a joint as a roll :math:`\alpha` about x, a pitch :math:`\beta` about y and a yaw :math:`\gamma` about z, combined as
 
@@ -172,10 +205,13 @@ The URDF gives the turn of a joint as a roll :math:`\alpha` about x, a pitch :ma
 
 .. code-block:: text
 
-    def rot_rpy(a: ℝ[n_space]): ℝ[n_space, n_space]:
-        return rot_axis([0.0, 0.0, 1.0], a[2]) @ rot_axis([0.0, 1.0, 0.0], a[1]) @ rot_axis([1.0, 0.0, 0.0], a[0])
+    def rot_rpy(α: ℝ, β: ℝ, γ: ℝ): ℝ[n_space, n_space]:
+        R_z: ℝ[n_space, n_space] = rot_axis(e_z, γ)
+        R_y: ℝ[n_space, n_space] = rot_axis(e_y, β)
+        R_x: ℝ[n_space, n_space] = rot_axis(e_x, α)
+        return R_z @ R_y @ R_x
 
-``rot_rpy`` multiplies three ``rot_axis`` matrices in that order. The order matters, because turning about x and then y ends somewhere else than y and then x, and the matrix next to the vector acts first. ``a`` holds :math:`[\alpha, \beta, \gamma]`. For ``rpy[1] = [-1.5708, 0, 0]``, the turn of joint 1 in the URDF section, the matrix is ``[[1, 0, 0], [0, 0, 1], [0, -1, 0]]`` and the joint's z axis ``[0, 0, 1]`` becomes ``[0, 1, 0]`` in the frame of its parent. Joint 1 therefore turns about a horizontal axis, which is why it swings the arm forward and back.
+``rot_rpy`` builds :math:`R_z`, :math:`R_y` and :math:`R_x` with ``rot_axis`` and multiplies them in that order. The order matters, because turning about x and then y ends somewhere else than y and then x, and the matrix next to the vector acts first. For ``rpy[1] = [-1.5708, 0, 0]``, the turn of joint 1 in the URDF section, the matrix is ``[[1, 0, 0], [0, 0, 1], [0, -1, 0]]`` and the joint's z axis ``[0, 0, 1]`` becomes ``[0, 1, 0]`` in the frame of its parent. Joint 1 therefore turns about a horizontal axis, which is why it swings the arm forward and back.
 
 Spatial Vectors and Matrices
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -192,7 +228,7 @@ The throw needs the speed of every link and the forces on it, not only points mo
 
     def join6(w: ℝ[n_space], v: ℝ[n_space]): ℝ[n_spatial]:
         out: ℝ[n_spatial] = zeros(n_spatial)
-        out[0:n_space] = w
+        out[:n_space] = w
         out[n_space:n_spatial] = v
         return out
 
@@ -219,14 +255,12 @@ A link moves with its parent, so its motion follows from the parent's by multipl
     \label{x-motion}
     \end{equation}
 
-:math:`E` is the turn of the child frame relative to the parent, and :math:`r` is the position of the child's origin in the parent frame. Featherstone's :math:`E` is our :math:`E^\top`. The lower-left block is there because the velocity of a point depends on where it is. A point at :math:`r` moves with :math:`\omega \times r = -r^\times \omega` on top of the velocity of the origin. With a spin of 1 rad/s about z, :math:`r = [1, 0, 0]` and :math:`E` the identity, the child's origin moves at ``[0, 1, 0]``.
+Each entry of :math:`X` is a 3×3 block, so the 0 in the top right is a block of nine zeros, which the code calls ``Z3``. :math:`E` is the turn of the child frame relative to the parent, and :math:`r` is the position of the child's origin in the parent frame. Featherstone's :math:`E` is our :math:`E^\top`. The lower-left block is there because the velocity of a point depends on where it is. A point at :math:`r` moves with :math:`\omega \times r = -r^\times \omega` on top of the velocity of the origin. With a spin of 1 rad/s about z, :math:`r = [1, 0, 0]` and :math:`E` the identity, the child's origin moves at ``[0, 1, 0]``.
 
 .. code-block:: text
 
     def X_motion(E: ℝ[n_space, n_space], r: ℝ[n_space]): ℝ[n_spatial, n_spatial]:
         return block6(Eᵀ, Z3, Z3 - Eᵀ @ skew(r), Eᵀ)
-
-``Eᵀ`` is :math:`E^\top`, the transpose of ``E``.
 
 Mass matters too, and where it sits. Both go into the spatial inertia of a link, with mass :math:`m`, centre of mass :math:`c` and rotational inertia :math:`I_c` about the centre of mass,
 
@@ -246,7 +280,7 @@ Mass matters too, and where it sits. Both go into the spatial inertia of a link,
         C: ℝ[n_space, n_space] = skew(c)
         return block6(Ic + m * (C @ Cᵀ), m * C, m * Cᵀ, m * Id)
 
-Multiplied by :math:`[\omega;\, \nu]` it gives the momentum of the link, which is the linear momentum :math:`m(\nu + \omega \times c)` plus the angular momentum about the origin. The :math:`C` terms come from the centre of mass sitting at :math:`c`, not at the origin. For :math:`c = 0` only :math:`I_c` and :math:`m` are left. A 2 kg link with :math:`I_c = 0.1 \cdot \mathbf{1}` and its centre 1 m along x, spinning at 1 rad/s about z, has linear momentum 2 along y and angular momentum :math:`0.1 + 2 \cdot 1^2 = 2.1`. The URDF gives every link :math:`I_c = 0.1 \cdot \mathbf{1}`. In the code ``C`` is :math:`C`, ``Cᵀ`` is :math:`C^\top` and ``Id`` is :math:`\mathbf{1}`, the matrix ``I3`` passed in as an argument, because Physika reports a type error for ``m * I3`` inside this function.
+Multiplied by :math:`[\omega;\, \nu]` it gives the momentum of the link, which is the linear momentum :math:`m(\nu + \omega \times c)` plus the angular momentum about the origin. The :math:`C` terms come from the centre of mass sitting at :math:`c`, not at the origin. For :math:`c = 0` only :math:`I_c` and :math:`m` are left. A 2 kg link with :math:`I_c = 0.1 \cdot \mathbf{1}` and its centre 1 m along x, spinning at 1 rad/s about z, has linear momentum 2 along y and angular momentum :math:`0.1 + 2 \cdot 1^2 = 2.1`. The URDF gives every link :math:`I_c = 0.1 \cdot \mathbf{1}`. In the code ``C`` is :math:`C`, ``Cᵀ`` is :math:`C^\top` and ``Id`` is :math:`\mathbf{1}`, the matrix ``I`` passed in as an argument, because Physika reports a type error for ``m * I`` inside this function.
 
 The last two functions are the spatial cross products. For a motion vector :math:`v = [\omega;\, \nu]`,
 
@@ -265,16 +299,6 @@ The last two functions are the spatial cross products. For a motion vector :math
         return block6(skew(v[0:n_space]), Z3, skew(v[n_space:n_spatial]), skew(v[0:n_space]))
 
 A vector carried along by a body with spatial velocity :math:`v` changes at the rate :math:`\operatorname{crm}(v)` times that vector. The top-left block is the :math:`\omega \times r` case from ``cross3`` and the other blocks add the effect of :math:`\nu`. The dynamics section uses it for the terms that depend on how fast the links are already moving.
-
-``crf`` is the transpose of ``crm`` and acts on forces:
-
-.. code-block:: text
-
-    def crf(v: ℝ[n_spatial]): ℝ[n_spatial, n_spatial]:
-        Vm: ℝ[n_spatial, n_spatial] = crm(v)
-        return Vmᵀ
-
-Featherstone's force version has a minus sign in front of this transpose. Here the sign is written where ``crf`` is used, in the dynamics section, so the product is the same.
 
 Where Every Link Is
 -------------------
@@ -301,21 +325,21 @@ The hand is reached through a chain of fixed offsets, and each step combines lik
 
 The turns multiply, and the position of :math:`C` is the position of :math:`B` plus the position of :math:`C` seen from :math:`B`, rewritten in the axes of :math:`A` by :math:`E_{AB}`.
 
-The URDF gives the fixed joints as shifts ``fx_xyz`` and turns ``fx_rpy``. The flange has turn ``E1`` and shift ``fx_xyz[0]`` relative to link 6. The hand sits at ``fx_xyz[1]`` with turn ``rot_rpy(fx_rpy[1])`` relative to the flange. So ``Eh`` and ``rh`` are the turn and position of the hand relative to link 6, and ``Eg`` and ``rg`` are the same for the grasp target, which sits at ``gt_xyz`` on the hand.
+The URDF gives the fixed joints as shifts ``fx_xyz`` and turns ``fx_rpy``. The flange has turn ``E1`` and shift ``fx_xyz[0]`` relative to link 6. The hand sits at ``fx_xyz[1]`` with the turn that ``rot_rpy`` builds from ``fx_rpy[1]``, relative to the flange. So ``Eh`` and ``rh`` are the turn and position of the hand relative to link 6, and ``Eg`` and ``rg`` are the same for the grasp target, which sits at ``gt_xyz`` on the hand.
 
 .. code-block:: text
 
-    E1: ℝ[n_space, n_space] = rot_rpy(fx_rpy[0])
-    Eh: ℝ[n_space, n_space] = E1 @ rot_rpy(fx_rpy[1])
+    E1: ℝ[n_space, n_space] = rot_rpy(fx_rpy[0, 0], fx_rpy[0, 1], fx_rpy[0, 2])
+    Eh: ℝ[n_space, n_space] = E1 @ rot_rpy(fx_rpy[1, 0], fx_rpy[1, 1], fx_rpy[1, 2])
     rh: ℝ[n_space] = fx_xyz[0] + mv3(E1, fx_xyz[1])
-    Eg: ℝ[n_space, n_space] = Eh @ rot_rpy(gt_rpy)
+    Eg: ℝ[n_space, n_space] = Eh @ rot_rpy(gt_rpy[0], gt_rpy[1], gt_rpy[2])
     rg: ℝ[n_space] = rh + mv3(Eh, gt_xyz)
 
 Every joint also has a fixed turn :math:`E_{T,i}` and shift :math:`r_{T,i}` relative to its parent, :math:`E_{T,i}` from ``rpy`` and :math:`r_{T,i}` from ``xyz``. These are the arrays ``ET`` and ``rT``. The parent of the two fingers is now link 6 and not the hand, so equation :math:`\eqref{compose}` is applied to them once more.
 
 .. code-block:: text
 
-    ET: ℝ[n_joints, n_space, n_space] = for i:ℕ(n_joints) → rot_rpy(rpy[i])
+    ET: ℝ[n_joints, n_space, n_space] = for i:ℕ(n_joints) → rot_rpy(rpy[i, 0], rpy[i, 1], rpy[i, 2])
     rT: ℝ[n_joints, n_space] = for i:ℕ(n_joints) → xyz[i]
     for f:ℕ(n_fingers):
         ET[fingers + f] = Eh @ ET[fingers + f]
@@ -338,13 +362,13 @@ The mass has to move as well. Let a piece have spatial inertia :math:`\mathcal{I
 
     def moved(m: ℝ, c: ℝ[n_space], E: ℝ[n_space, n_space], r: ℝ[n_space]): ℝ[n_spatial, n_spatial]:
         X: ℝ[n_spatial, n_spatial] = X_motion(E, r)
-        return Xᵀ @ spatial_inertia(m, c, Ic_urdf * I3, I3) @ X
+        return Xᵀ @ spatial_inertia(m, c, Ic_urdf * I, I) @ X
 
 .. code-block:: text
 
-    Is: ℝ[n_joints, n_spatial, n_spatial] = for i:ℕ(n_joints) → spatial_inertia(mass[i], com[i], Ic_urdf * I3, I3) + δ(i, hand_body) * (moved(zero_mass, zero_com, E1, fx_xyz[0]) + moved(hand_mass, hand_com, Eh, rh) + moved(zero_mass, zero_com, Eg, rg))
+    Is: ℝ[n_joints, n_spatial, n_spatial] = for i:ℕ(n_joints) → spatial_inertia(mass[i], com[i], Ic_urdf * I, I) + δ(i, hand_body) * (moved(zero_mass, zero_com, E1, fx_xyz[0]) + moved(hand_mass, hand_com, Eh, rh) + moved(zero_mass, zero_com, Eg, rg))
 
-``moved`` is :math:`X^\top \mathcal{I}_p X` for one piece, built from equation :math:`\eqref{spatial-inertia}` with the URDF's rotational inertia ``Ic_urdf * I3``. ``Is[i]`` is the inertia of link ``i``. The switch ``δ(i, hand_body)`` is 1 for link 6 and 0 for every other link, so the three pieces are added to link 6 only. The flange and the grasp target have no mass, only the rotational inertia the URDF gives them. Link 6 now weighs 0.2 + 0.81 = 1.01 kg, so the mass entry ``Is[6, 3, 3]`` is 1.01, while ``Is[5, 3, 3]`` is 1.3, the mass of link 5.
+``moved`` is :math:`X^\top \mathcal{I}_p X` for one piece, built from equation :math:`\eqref{spatial-inertia}` with the URDF's rotational inertia ``Ic_urdf * I``. ``Is[i]`` is the inertia of link ``i``. The switch ``δ(i, hand_body)`` is 1 for link 6 and 0 for every other link, so the three pieces are added to link 6 only. The flange and the grasp target have no mass, only the rotational inertia the URDF gives them. Link 6 now weighs 0.2 + 0.81 = 1.01 kg, so the mass entry ``Is[6, 3, 3]`` is 1.01, while ``Is[5, 3, 3]`` is 1.3, the mass of link 5.
 
 Joint Transforms
 ~~~~~~~~~~~~~~~~
@@ -419,7 +443,7 @@ where :math:`R_i` and :math:`o_i` are the turn and the origin of frame :math:`i`
 
         def frames(q: ℝ[n_joints]) → ℝ[n_frames, n_space + 1, n_space]:
             F: ℝ[n_frames, n_space + 1, n_space] = zeros(n_frames, n_space + 1, n_space)
-            F[n_joints, 0:n_space] = I3
+            F[n_joints, 0:n_space] = I
             for i:ℕ(n_joints):
                 Rp: ℝ[n_space, n_space] = rot(F, parent[i])
                 Ri: ℝ[n_space, n_space] = Rp @ ET[i] @ rot_axis(axis[i], q[i] * (1.0 - jt[i]))
@@ -511,7 +535,7 @@ The base is at rest. Every other link moves with the velocity of its parent, mov
     \label{velocity-sweep}
     \end{equation}
 
-The matrix :math:`\operatorname{crm}` is equation :math:`\eqref{crm}`. Each link also starts with its own inertia as its articulated inertia, and with the bias force of equation :math:`\eqref{newton}` for :math:`a = 0`. For forces the cross product carries a minus sign, which was left for this section when ``crf`` was defined:
+The matrix :math:`\operatorname{crm}` is equation :math:`\eqref{crm}`. Each link also starts with its own inertia as its articulated inertia, and with the bias force of equation :math:`\eqref{newton}` for :math:`a = 0`. For forces the cross product is the transpose of :math:`\operatorname{crm}`, and Featherstone's force version puts a minus sign in front of it [Featherstone2008]_:
 
 .. math::
     :nowrap:
@@ -524,39 +548,28 @@ The matrix :math:`\operatorname{crm}` is equation :math:`\eqref{crm}`. Each link
 
 (The letter :math:`p` in :math:`p(i)` and in :math:`p^A` has two unrelated origins, the parent and the bias force. The superscript tells them apart.)
 
-``q_ddot`` is the next method of ``Panda``. Its arguments are the joint angles, the joint speeds, the torques and the gravity vector ``gr``. The first lines of the body create the arrays that the sweeps fill. ``X`` holds :math:`X_i`, ``S`` holds :math:`S_i`, ``cc`` holds :math:`c_i`, ``v`` the velocities, ``IA`` and ``pA`` the articulated values :math:`\mathcal{I}^A_i` and :math:`p^A_i`, ``a`` the accelerations and ``q_dd`` the answer. As in ``frames``, ``v`` and ``a`` have ``n_frames`` rows with the base in the last one, so the parent -1 of joint 0 reads the base, which is at rest.
+``q_ddot`` is the next method of ``Panda``. Its arguments are the joint angles, the joint speeds, the torques and the gravity vector ``gr``. The first lines of the body set up the arrays. ``X`` holds :math:`X_i` and ``S`` holds :math:`S_i`, each built for all joints at once, and ``IA`` starts as the inertias ``Is``. ``v`` the velocities, ``pA`` the bias forces :math:`p^A_i`, ``a`` the accelerations and ``q_dd`` the answer start as zeros and are filled in by the sweeps. As in ``frames``, ``v`` and ``a`` have ``n_frames`` rows with the base in the last one, so the parent -1 of joint 0 reads the base, which is at rest.
 
 .. code-block:: text
 
         def q_ddot(q: ℝ[n_joints], q_dot: ℝ[n_joints], τ: ℝ[n_joints], gr: ℝ[n_space]) → ℝ[n_joints]:
-            X: ℝ[n_joints, n_spatial, n_spatial] = zeros(n_joints, n_spatial, n_spatial)
-            IA: ℝ[n_joints, n_spatial, n_spatial] = zeros(n_joints, n_spatial, n_spatial)
-            S: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
-            cc: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
+            X: ℝ[n_joints, n_spatial, n_spatial] = for i:ℕ(n_joints) → joint_transform(q, i)
+            S: ℝ[n_joints, n_spatial] = for i:ℕ(n_joints) → joint_axis(i)
+            IA: ℝ[n_joints, n_spatial, n_spatial] = Is
             v: ℝ[n_frames, n_spatial] = zeros(n_frames, n_spatial)
             pA: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
             a: ℝ[n_frames, n_spatial] = zeros(n_frames, n_spatial)
-            z3: ℝ[n_space] = zeros(n_space)
             q_dd: ℝ[n_joints] = zeros(n_joints)
             for i:ℕ(n_joints):
-                Xi: ℝ[n_spatial, n_spatial] = joint_transform(q, i)
-                Si: ℝ[n_spatial] = joint_axis(i)
-                vJ: ℝ[n_spatial] = q_dot[i] * Si
-                vi: ℝ[n_spatial] = mv6(Xi, v[parent[i]]) + vJ
-                X[i] = Xi
-                S[i] = Si
-
+                vi: ℝ[n_spatial] = mv6(X[i], v[parent[i]]) + q_dot[i] * S[i]
                 v = for k:ℕ(n_frames) → v[k] + δ(i, k) * vi
-                cc[i] = mv6(crm(vi), vJ)
-                IA[i] = Is[i]
-                pA[i] = -mv6(crf(vi), mv6(Is[i], vi))
+                Vm: ℝ[n_spatial, n_spatial] = crm(vi)
+                pA[i] = -mv6(Vmᵀ, mv6(Is[i], vi))
+            cc: ℝ[n_joints, n_spatial] = for i:ℕ(n_joints) → mv6(crm(v[i]), q_dot[i] * S[i])
 
-``vJ`` is :math:`S_i \dot q_i`, ``vi`` is :math:`v_i`, ``cc[i]`` is :math:`c_i`, and ``crf(vi)`` in the last line is :math:`\operatorname{crm}(v_i)^\top`, so the minus sign of equation :math:`\eqref{bias-init}` is the one written in front of ``mv6``.
+``vi`` is :math:`v_i`, ``Vm`` is :math:`\operatorname{crm}(v_i)`, and ``Vmᵀ`` in the last line of the loop is its transpose, so the minus sign of equation :math:`\eqref{bias-init}` is the one written in front of ``mv6``. After the loop, ``cc`` collects :math:`c_i` for all links at once.
 
 Take the arm at the starting angles with only joint 0 turning, at 1 rad/s. Link 0 has ``v = [0, 0, 1, 0, 0, 0]`` and link 6 has ``[0, 0, -1, 0, -0.088, 0]``. At zero angles the axes of link 6 are the axes of the base turned half a turn about x, so z and y change sign, and the origin of link 6, 0.088 m from the vertical axis, moves at 0.088 m/s.
-
-.. note::
-    The rows of ``v`` are added through the switch ``δ(i, k)``, which is 1 for ``k = i`` and 0 for every other ``k``, so that ``v`` is rebuilt at each step and not changed in place. ``IA``, ``pA`` and ``a`` are treated the same way. The section on gradients explains why.
 
 Second Sweep: Folding Each Link into Its Parent
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -637,7 +650,7 @@ Gravity enters through the base, and it is the one place where the weight of the
 
 .. code-block:: text
 
-            a[n_joints] = join6(z3, -gr)
+            a[n_joints] = join6(zeros(n_space), -gr)
             for i:ℕ(n_joints):
                 a1: ℝ[n_spatial] = mv6(X[i], a[parent[i]]) + cc[i]
                 Ui: ℝ[n_spatial] = mv6(IA[i], S[i])
@@ -646,7 +659,7 @@ Gravity enters through the base, and it is the one place where the weight of the
                 a = for k:ℕ(n_frames) → a[k] + δ(i, k) * (a1 + qi * S[i])
             return q_dd
 
-``gr`` is the gravity vector. It is an argument so that ``Minv`` below can switch gravity off. ``join6`` stacks the two halves of the base acceleration, and ``z3``, a zero vector made in the first lines of the body, fills the spin half. ``a1`` is :math:`a'_i`, ``Ui`` is :math:`U_i`, and ``qi`` is :math:`\ddot q_i`. The arrays ``IA`` and ``pA`` now hold the final values from the second sweep, so ``S[i] @ pA[i]`` and ``Ui @ a1`` are the products of equation :math:`\eqref{accel-sweep}` with no further work. Each ``qi`` is stored, and ``a`` is extended by the switch ``δ`` as before.
+``gr`` is the gravity vector. It is an argument so that ``Minv`` below can switch gravity off. ``join6`` stacks the two halves of the base acceleration, and the spin half, which is zero, comes from ``zeros(n_space)``. ``a1`` is :math:`a'_i`, ``Ui`` is :math:`U_i`, and ``qi`` is :math:`\ddot q_i`. The arrays ``IA`` and ``pA`` now hold the final values from the second sweep, so ``S[i] @ pA[i]`` and ``Ui @ a1`` are the products of equation :math:`\eqref{accel-sweep}` with no further work. Each ``qi`` is stored, and ``a`` is extended by the switch ``δ`` as before.
 
 Inverse Inertia Without the Matrix
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -685,12 +698,35 @@ The ball starts between the two finger boxes. A finger can push on it but never 
 Settings of the Contact Model
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Three sizes are needed first. ``n_ball`` is the number of entries of the ball's velocity, three for the spin and three for the linear motion. ``n_cd`` is the length of one contact record, which ``box_contact`` returns below, and ``n_rows`` is the number of contact rows, a normal row and a friction row for each of the two fingers.
+A few sizes and places are needed first, and Table 2 lists them.
+
+.. list-table:: Table 2: Sizes in the contact model.
+    :header-rows: 1
+    :widths: 18 66 16
+
+    * - Name
+      - Meaning
+      - Value
+    * - ``n_ball``
+      - Entries of the ball's velocity, three for the spin and three for the linear motion
+      - 6
+    * - ``n_cd``
+      - Length of one contact record, which ``box_contact`` returns below
+      - 10
+    * - ``n_rows``
+      - Contact rows, a normal row and a friction row for each of the two fingers
+      - 4
+    * - ``cd_n``, ``cd_a``, ``cd_b``
+      - The places in a contact record where the normal, the contact point on the box and the contact point on the ball start
+      - 1, 4, 7
 
 .. code-block:: text
 
     n_ball: ℕ = n_spatial
-    n_cd: ℕ = 1 + 3 * n_space
+    cd_n: ℕ = 1
+    cd_a: ℕ = cd_n + n_space
+    cd_b: ℕ = cd_a + n_space
+    n_cd: ℕ = cd_b + n_space
     n_rows: ℕ = 2 * n_fingers
 
 The ball's rotational inertia is set to 1, as in the released code. ``box_h`` holds the half-sides of a finger box, which sits on the origin of its link. ``slide_tol`` is the sliding speed below which the ball counts as not sliding. ``erp``, ``cfm``, ``normal_cap``, ``n_sweeps`` and ``eps_dir`` are explained where they first matter, and ``eps_len``, ``joint_limit`` and ``clampable`` belong to the time step.
@@ -724,6 +760,19 @@ The distance from the centre of the ball to a box is the distance to the nearest
 
 :math:`\rho` is the ball's centre in the axes of the finger and :math:`\kappa` the nearest point of the box in the same axes. The gap :math:`d` is the distance between the two surfaces, positive when the ball is clear of the box and negative when it has been pressed in. The normal :math:`n` lies along the line from the nearest point to the centre, flipped so it points from the ball towards the box. :math:`y_A` is the contact point on the box and :math:`y_B` the one on the ball.
 
+The function :math:`\operatorname{clip}` keeps a number inside a range. It returns :math:`x` when :math:`x` lies between :math:`-h` and :math:`h`, and the nearer end otherwise, and for a vector it works on each entry:
+
+.. math::
+    :nowrap:
+
+    \begin{equation}
+    \operatorname{clip}(x,\, -h,\, h) = \frac{|x + h| - |x - h|}{2} =
+    \begin{cases} -h & x < -h , \\ x & -h \le x \le h , \\ h & x > h . \end{cases}
+    \label{clip}
+    \end{equation}
+
+The two absolute values do the clamping without an ``if``, and ``clipv`` is this formula:
+
 .. code-block:: text
 
     def clipv(x: ℝ, h: ℝ): ℝ:
@@ -731,26 +780,40 @@ The distance from the centre of the ball to a box is the distance to the nearest
 
 .. code-block:: text
 
-    def box_contact(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ, pb: ℝ[n_space]): ℝ[n_cd]:
+    def box_contact(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ, p: ℝ[n_space]): ℝ[n_cd]:
         Rm: ℝ[n_space, n_space] = rot(F, k)
-        c: ℝ[n_space] = org(F, k)
-        rel: ℝ[n_space] = mv3(Rmᵀ, pb - c)
-        cp: ℝ[n_space] = for i:ℕ(n_space) → clipv(rel[i], box_h[i])
-        diff: ℝ[n_space] = rel - cp
+        o: ℝ[n_space] = org(F, k)
+        ρ: ℝ[n_space] = mv3(Rmᵀ, p - o)
+        κ: ℝ[n_space] = for i:ℕ(n_space) → clipv(ρ[i], box_h[i])
+        diff: ℝ[n_space] = ρ - κ
         ln: ℝ = sqrt((diff @ diff))
-        Rd: ℝ[n_space] = mv3(Rm, diff)
-        nbx: ℝ[n_space] = -Rd / ln
-        pa: ℝ[n_space] = mv3(Rm, cp) + c
-        dist: ℝ = ln - r_ball
-        pbw: ℝ[n_space] = pa - dist * nbx
+        n: ℝ[n_space] = -mv3(Rm, diff) / ln
+        y_A: ℝ[n_space] = mv3(Rm, κ) + o
+        d: ℝ = ln - r_ball
+        y_B: ℝ[n_space] = y_A - d * n
         out: ℝ[n_cd] = zeros(n_cd)
-        out[0] = dist
-        out[1:1 + n_space] = nbx
-        out[1 + n_space:1 + 2 * n_space] = pa
-        out[1 + 2 * n_space:n_cd] = pbw
+        out[0] = d
+        out[cd_n:cd_a] = n
+        out[cd_a:cd_b] = y_A
+        out[cd_b:n_cd] = y_B
         return out
 
-``rel`` is :math:`\rho`, ``cp`` is :math:`\kappa`, ``dist`` is :math:`d`, ``nbx`` is :math:`n`, ``pa`` is :math:`y_A` and ``pbw`` is :math:`y_B`, and ``clipv`` clamps with ``abs``. The record that comes back is ``[d, n, y_A, y_B]``, ten numbers, which is ``n_cd``.
+The code uses the symbols of the equation as names. Table 3 lists the four names that differ from them, and a bare ``R`` is not available as a name, because Physika reads it as ℝ. ``clipv`` clamps with ``abs``. The record that comes back is ``[d, n, y_A, y_B]``, ten numbers, which is ``n_cd``.
+
+.. list-table:: Table 3: Names in ``box_contact`` that differ from their symbols.
+    :header-rows: 1
+    :widths: 50 50
+
+    * - Code
+      - Symbol
+    * - ``Rm``
+      - :math:`R`
+    * - ``diff``
+      - :math:`\rho - \kappa`
+    * - ``ln``
+      - :math:`\lVert \rho - \kappa \rVert`
+    * - ``r_ball``
+      - :math:`r`
 
 At the starting angles with the ball at ``[0.090644, -0.008667, 0.82423]`` m, the first finger gives ``d = -0.007998``, so the ball is pressed 8.0 mm into it, with ``n = [0.7071, -0.7071, 0]``. The second finger gives ``d = +0.007998``, 8.0 mm of clear space. The ball sits 8.0 mm inside the first finger and 8.0 mm clear of the second, so at the start only the first touches it.
 
@@ -833,21 +896,17 @@ Friction acts along the direction in which the finger slides over the ball. Let 
 
 The row is built like the normal row, with :math:`t` in place of :math:`n`. While the finger slides, :math:`t \cdot w = \lVert \ell \rVert > 0`, so :math:`b_f` is negative and the solved impulse comes out negative, against the motion. Coulomb's law limits it to :math:`\lvert x_f \rvert \le \mu\, x_n`, with :math:`x_n` the normal impulse of the same finger. If the impulse that would stop the sliding, :math:`b_f / A_{ff}`, lies inside this range, the contact sticks. Otherwise it is cut to :math:`\pm \mu x_n` and the finger slides on.
 
-Below the speed ``slide_tol`` the direction of :math:`\ell` means nothing, and the code takes a fixed unit vector perpendicular to :math:`n`. For :math:`n = (n_x, n_y, n_z)` this is :math:`(0, -n_z, n_y) / \sqrt{n_y^2 + n_z^2}` when :math:`n_z^2 > 1/2`, and :math:`(-n_y, n_x, 0) / \sqrt{n_x^2 + n_y^2}` otherwise. The dot product with :math:`n` is zero in both cases, and the choice keeps the square root away from zero. ``eps_dir`` keeps the division by :math:`\lVert \ell \rVert` safe. The function is ``friction_dir``:
+Below the speed ``slide_tol`` the direction of :math:`\ell` means nothing, and the code takes a fixed unit vector perpendicular to :math:`n`. For :math:`n = (n_x, n_y, n_z)` this is :math:`(0, -n_z, n_y) / \sqrt{n_y^2 + n_z^2}` when :math:`n_z^2 > 1/2`, and :math:`(-n_y, n_x, 0) / \sqrt{n_x^2 + n_y^2}` otherwise. Both are cross products with :math:`n`, :math:`e_x \times n` and :math:`e_z \times n`, so they are perpendicular to it, and the choice keeps the square root away from zero. ``eps_dir`` keeps the division by :math:`\lVert \ell \rVert` safe. The function is ``friction_dir``:
 
 .. code-block:: text
 
     def friction_dir(nb: ℝ[n_space], lat: ℝ[n_space], ll: ℝ, tol: ℝ): ℝ[n_space]:
         fr: ℝ[n_space] = for i:ℕ(n_space) → lat[i] / (ll + eps_dir)
         if ll < tol:
+            t: ℝ[n_space] = cross3(e_z, nb)
             if nb[2] * nb[2] > 0.5:
-                a: ℝ = nb[1] * nb[1] + nb[2] * nb[2]
-                kk: ℝ = 1.0 / sqrt(a)
-                fr = for i:ℕ(n_space) → δ(i, 1) * (-nb[2] * kk) + δ(i, 2) * (nb[1] * kk)
-            else:
-                a2: ℝ = nb[0] * nb[0] + nb[1] * nb[1]
-                k2: ℝ = 1.0 / sqrt(a2)
-                fr = for i:ℕ(n_space) → δ(i, 0) * (-nb[1] * k2) + δ(i, 1) * (nb[0] * k2)
+                t = cross3(e_x, nb)
+            fr = t / sqrt((t @ t))
         return fr
 
 Solving All Rows Together
@@ -888,7 +947,7 @@ Going through the rows in order and repeating this ``n_sweeps`` times, 50 here, 
                 x = for j:ℕ(n_rows) → x[j] + δ(i, j) * (xi - x[j])
         return x
 
-``xi`` is the quotient of equation :math:`\eqref{pgs-update}` and ``lo`` and ``hi`` its limits. The last line of the sweep replaces entry ``i`` of ``x`` through the switch ``δ``, for the same reason as in the dynamics section.
+``xi`` is the quotient of equation :math:`\eqref{pgs-update}` and ``lo`` and ``hi`` its limits. The last line of the sweep replaces entry ``i`` of ``x`` through the switch ``δ``, which is 1 at entry ``i`` and 0 at every other entry, so only that entry changes.
 
 Advancing the Throw One Step
 ----------------------------
@@ -908,13 +967,44 @@ The state collects everything that changes, which is the nine joint angles :math
     \label{state}
     \end{equation}
 
-``z_ball`` is 18, the place in ``z`` where the ball's entries start, and ``n_z`` is the length 27. ``n_cols`` is the width of one contact row from the previous section: nine joint entries, six ball entries and the right-hand side.
+A few names fix where things sit in ``z`` and in a contact row, and Table 4 lists them.
+
+.. list-table:: Table 4: Sizes and places in the state and in a contact row.
+    :header-rows: 1
+    :widths: 18 66 16
+
+    * - Name
+      - Meaning
+      - Value
+    * - ``z_ball``
+      - The place in ``z`` where the ball's entries start
+      - 18
+    * - ``n_z``
+      - The length of ``z``
+      - 27
+    * - ``n_cols``
+      - The width of one contact row from the previous section: nine joint entries, six ball entries and the right-hand side
+      - 16
+    * - ``n_dl``
+      - The length of the answer of the contact solve: the changes of the nine joint rates, then of the ball's spin and velocity
+      - 15
+    * - ``dl_v``
+      - The place in that answer where the change of the ball's velocity starts
+      - 12
+    * - ``i_p``, ``i_v``, ``i_ω``
+      - The places in ``z`` where the ball's position, velocity and spin start
+      - 18, 21, 24
 
 .. code-block:: text
 
-    n_cols: ℕ = n_joints + n_ball + 1
+    n_dl: ℕ = n_joints + n_ball
+    dl_v: ℕ = n_joints + n_space
+    n_cols: ℕ = n_dl + 1
     z_ball: ℕ = 2 * n_joints
     n_z: ℕ = z_ball + 3 * n_space
+    i_p: ℕ = z_ball
+    i_v: ℕ = i_p + n_space
+    i_ω: ℕ = i_v + n_space
     Δt: ℝ = 0.01
     g: ℝ[n_space] = [0.0, 0.0, -1.0 / 980.0]
     p_0: ℝ[n_space] = [0.090644, -0.008667, 0.82423]
@@ -928,34 +1018,7 @@ Physika can report where every link sits at these starting angles. ``frames`` fr
 
     F0: ℝ[n_frames, n_space + 1, n_space] = panda.frames(q_0)
 
-Figure 2 shows the result as a side view. Add the following helper to ``physika/runtime.py`` to draw it from ``F0``:
-
-.. code-block:: python
-
-    def draw_arm(F, p, path="panda_start_pose.png"):
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-
-        o = F[:, 3, :].detach().numpy()
-        hand = (o[7] + o[8]) / 2
-        pts = [[0, 0]] + [[o[k, 0], o[k, 2]] for k in range(7)] + [[hand[0], hand[2]]]
-        fig, ax = plt.subplots(figsize=(4.6, 4.4), dpi=150)
-        ax.plot(*zip(*pts), "o-", color="#1f77b4", linewidth=3)
-        for k, side in zip(range(7), (1, -1, -1, 1, 1, -1, 1)):
-            ax.annotate(str(k), (o[k, 0], o[k, 2]), (10 * side, 4), textcoords="offset points", ha="center", fontsize=8)
-        ax.plot(o[7:9, 0], o[7:9, 2], "s", color="tab:orange", label="fingers 7 and 8")
-        ax.plot(p[0].item(), p[2].item(), "o", color="tab:red", label="ball")
-        ax.set_xlim(-0.3, 0.4)
-        ax.set_aspect("equal")
-        ax.set_xlabel("x (m)")
-        ax.set_ylabel("z (m)")
-        ax.legend(fontsize=7, loc="lower right")
-        fig.tight_layout()
-        fig.savefig(path)
-        plt.close(fig)
-
-Calling ``draw_arm(F0, p_0)`` saves the picture as ``panda_start_pose.png``.
+Figure 2 shows the result as a side view.
 
 .. figure:: /_static/tutorial_files/panda_start_pose.png
    :alt: Side view of the Panda at the starting angles, an upright chain of seven joints with the two fingers below joint 6 and the ball between them.
@@ -1014,10 +1077,10 @@ The two rows of one finger are built by ``contact_rows``. They are the rows of e
         def contact_rows(F: ℝ[n_frames, n_space + 1, n_space], link: ℕ, cd: ℝ[n_cd], qd: ℝ[n_joints], pb: ℝ[n_space], vb: ℝ[n_space], wb: ℝ[n_space]) → ℝ[2, n_cols]:
             out: ℝ[2, n_cols] = zeros(2, n_cols)
             if cd[0] < 0.0:
-                nb: ℝ[n_space] = cd[1:1 + n_space]
-                Jc: ℝ[n_joints, n_space] = arm.point_jacobian(F, link, cd[1 + n_space:1 + 2 * n_space])
+                nb: ℝ[n_space] = cd[cd_n:cd_a]
+                Jc: ℝ[n_joints, n_space] = arm.point_jacobian(F, link, cd[cd_a:cd_b])
                 va: ℝ[n_space] = for a:ℕ(n_space) → ∑(for j:ℕ(n_joints) → Jc[j, a] * qd[j])
-                rb: ℝ[n_space] = cd[1 + 2 * n_space:n_cd] - pb
+                rb: ℝ[n_space] = cd[cd_b:n_cd] - pb
                 rel: ℝ[n_space] = va - vb - cross3(wb, rb)
                 nrv: ℝ = (nb @ rel)
                 lat: ℝ[n_space] = rel - nrv * nb
@@ -1026,10 +1089,10 @@ The two rows of one finger are built by ``contact_rows``. They are the rows of e
                 b_f: ℝ = -(fr @ rel)
                 out[0, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(n_space) → Jc[j, a] * nb[a])
                 out[1, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(n_space) → Jc[j, a] * fr[a])
-                out[0, n_joints:n_joints + n_space] = cross3(rb, nb)
-                out[0, n_joints + n_space:n_joints + n_ball] = nb
-                out[1, n_joints:n_joints + n_space] = cross3(rb, fr)
-                out[1, n_joints + n_space:n_joints + n_ball] = fr
+                out[0, n_joints:dl_v] = cross3(rb, nb)
+                out[0, dl_v:n_dl] = nb
+                out[1, n_joints:dl_v] = cross3(rb, fr)
+                out[1, dl_v:n_dl] = fr
                 out[0, n_cols - 1] = b_n
                 out[1, n_cols - 1] = b_f
             return out
@@ -1042,44 +1105,14 @@ The two rows of one finger are built by ``contact_rows``. They are the rows of e
 
 At the start of the throw only the first finger is pressed in. Its normal impulse is :math:`3.93 \cdot 10^{-4}` N s and its friction impulse :math:`4.2 \cdot 10^{-8}` N s, far inside the limit :math:`\mu\, x_n = 7.9 \cdot 10^{-4}`, so the contact sticks. The second finger gives rows of zeros and no impulse. The ball leaves the first finger at 7.87 mm/s, along :math:`-n`, which is :math:`x/m`, and gains :math:`-1.02 \cdot 10^{-5}` m/s downward from gravity, which is :math:`\Delta t\, g`. In one step it moves 0.079 mm, so the 8.0 mm overlap shrinks by 1 percent, the share ``erp`` allows. The arm hardly moves. Its largest free rate is :math:`3.9 \cdot 10^{-5}` rad/s and the contact adds at most :math:`1.1 \cdot 10^{-4}` to the first finger.
 
-Figure 3 draws both rows from the numbers Physika computes. ``F0``, built earlier in this section, holds the transforms of all links at the starting angles, and ``box_contact`` returns one record for each finger, from which the corners of each box and the gap are known.
+Figure 3 is drawn from numbers that Physika computes. ``F0``, built earlier in this section, holds the transforms of all links at the starting angles, and ``box_contact`` returns one record for each finger, from which the corners of each box and the gap are known.
 
 .. code-block:: text
 
     c_1: ℝ[n_cd] = box_contact(F0, fingers, p_0)
     c_2: ℝ[n_cd] = box_contact(F0, fingers + 1, p_0)
 
-Add the following helper to ``physika/runtime.py`` to draw the contact from above:
-
-.. code-block:: python
-
-    def draw_contact(F, c_1, c_2, p, box_h, r_ball, path="panda_contact_geometry.png"):
-        import numpy as np
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        from matplotlib.patches import Circle, Polygon
-
-        fig, ax = plt.subplots(figsize=(4.2, 4.2), dpi=150)
-        h = box_h.detach().numpy()
-        for k, c in ((7, c_1), (8, c_2)):
-            R, o, c = F[k, :3, :].detach().numpy(), F[k, 3, :].detach().numpy(), c.detach().numpy()
-            box = [o[:2] + R[:2, :2] @ [sx * h[0], sy * h[1]] for sx, sy in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
-            ax.add_patch(Polygon(np.array(box) * 1e3, fill=False, color="gray", linewidth=2))
-            pa, n = c[4:6] * 1e3, c[1:3]
-            ax.annotate("", pa, pa - 5 * n, arrowprops=dict(arrowstyle="->", color="tab:green"))
-            ax.text(*(pa + 6 * n), f"d = {c[0] * 1e3:.3f} mm", fontsize=7, ha="center", va="center")
-        ax.add_patch(Circle(p[:2].detach().numpy() * 1e3, r_ball * 1e3, color="tab:red", alpha=0.35))
-        ax.set_xlim(62, 112)
-        ax.set_ylim(-22, 28)
-        ax.set_aspect("equal")
-        ax.set_xlabel("x (mm)")
-        ax.set_ylabel("y (mm)")
-        fig.tight_layout()
-        fig.savefig(path)
-        plt.close(fig)
-
-After ``c_1`` and ``c_2`` are built, ``draw_contact(F0, c_1, c_2, p_0, box_h, r_ball)`` saves the picture as ``panda_contact_geometry.png``.
+Figure 3 shows the two records from above.
 
 .. figure:: /_static/tutorial_files/panda_contact_geometry.png
    :alt: Top view of the ball between two finger boxes. The ball overlaps the lower box and is separated from the upper box by a gap of equal size.
@@ -1108,22 +1141,22 @@ The released script clips the same joints after every step. ``clampable`` holds 
         def step(z: ℝ[n_z], τ: ℝ[n_joints]) → ℝ[n_z]:
             q: ℝ[n_joints] = z[0:n_joints]
             q_dot: ℝ[n_joints] = z[n_joints:z_ball]
-            p: ℝ[n_space] = z[z_ball:z_ball + n_space]
-            v: ℝ[n_space] = z[z_ball + n_space:z_ball + 2 * n_space]
-            ω: ℝ[n_space] = z[z_ball + 2 * n_space:z_ball + 3 * n_space]
+            p: ℝ[n_space] = z[i_p:i_v]
+            v: ℝ[n_space] = z[i_v:i_ω]
+            ω: ℝ[n_space] = z[i_ω:n_z]
             gv: ℝ[n_space] = g
             q_dot_free: ℝ[n_joints] = q_dot + Δt * arm.q_ddot(q, q_dot, τ, gv)
             v_free: ℝ[n_space] = v + Δt * g
-            dl: ℝ[n_joints + n_ball] = contact_delta(q, q_dot_free, p, v_free, ω)
+            dl: ℝ[n_dl] = contact_delta(q, q_dot_free, p, v_free, ω)
             q_dot_new: ℝ[n_joints] = q_dot_free + dl[0:n_joints]
-            v_new: ℝ[n_space] = v_free + dl[n_joints + n_space:n_joints + n_ball]
+            v_new: ℝ[n_space] = v_free + dl[dl_v:n_dl]
             q_new: ℝ[n_joints] = q + Δt * q_dot_new
             z_new: ℝ[n_z] = zeros(n_z)
             z_new[0:n_joints] = for i:ℕ(n_joints) → q_new[i] + clampable[i] * (clipv(q_new[i], joint_limit) - q_new[i])
             z_new[n_joints:z_ball] = q_dot_new
-            z_new[z_ball:z_ball + n_space] = p + Δt * v_new
-            z_new[z_ball + n_space:z_ball + 2 * n_space] = v_new
-            z_new[z_ball + 2 * n_space:z_ball + 3 * n_space] = ω + dl[n_joints:n_joints + n_space]
+            z_new[i_p:i_v] = p + Δt * v_new
+            z_new[i_v:i_ω] = v_new
+            z_new[i_ω:n_z] = ω + dl[n_joints:dl_v]
             return z_new
 
 .. note::
@@ -1133,7 +1166,7 @@ The released script clips the same joints after every step. ``clampable`` holds 
 The Loss and the Rollout
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-The throw is judged by where the ball is after the last step. Let :math:`p_N` be that position and :math:`p^\star` the target, the point 0.2679, 0.2135, 0.6616 m taken from ``exp_throw.py``. The loss is the root mean square of the three coordinate errors,
+The throw is judged by where the ball is after the last step. Let :math:`p_N` be that position and :math:`p^\star` the target, the point 0.2679, 0.2135, 0.6616 m taken from ``exp_throw.py`` in [DiffArticulated]_. The loss is the root mean square of the three coordinate errors,
 
 .. math::
     :nowrap:
@@ -1153,7 +1186,7 @@ which is what ``get_loss`` computes in the released script, where a penalty on t
 .. code-block:: text
 
         def end_position(z: ℝ[n_z]) → ℝ[n_space]:
-            return z[z_ball:z_ball + n_space]
+            return z[i_p:i_v]
         def loss(z: ℝ[n_z]) → ℝ:
             d: ℝ[n_space] = end_position(z) - target
             return sqrt((d @ d) / 3.0)
@@ -1196,7 +1229,7 @@ Qiao et al. write this backward pass by hand for every stage, including one for 
 
     z0: ℝ[n_z] = zeros(n_z)
     z0[0:n_joints] = q_0
-    z0[z_ball:z_ball + n_space] = p_0
+    z0[i_p:i_v] = p_0
     T: ℝ[n_h, n_joints] = zeros(n_h, n_joints)
     def L(T: ℝ[n_h, n_joints]): ℝ:
         return sim.loss(sim.rollout(z0, T))
@@ -1212,10 +1245,6 @@ For the zero-torque throw the largest entry of ``G`` is :math:`-7.07 \cdot 10^{-
 A finite difference confirms the numbers. Changing the torque of the sixth joint in the first step by :math:`\pm 0.02` N m gives a slope of :math:`-7.078 \cdot 10^{-5}`, against :math:`-7.073 \cdot 10^{-5}` from ``∇``. For the fifth joint in the fourth step the two are :math:`-2.868 \cdot 10^{-5}` and :math:`-2.872 \cdot 10^{-5}`. The change has to stay small. With :math:`\pm 1` N m the same quotient gives :math:`-3.4 \cdot 10^{-5}`, because over that range the contact response changes, and the gradient is the slope at one point only.
 
 The contact does make the loss piecewise smooth. The test ``d < 0``, the limits of ``pgs``, the absolute values in ``clipv`` and the joint clamp are switches, and at a given torque table ``∇`` follows the branch that was taken. Everywhere except exactly on a switch the derivative exists, which is the property that makes training with contact possible at all.
-
-.. note::
-
-    Writing the code so that the derivative survives took one rule. Physika compiles to PyTorch, and PyTorch needs every value that the backward pass uses to be unchanged when the pass arrives. A loop that stores ``x[i + 1] = x[i] * a`` and reads ``x[i]`` in the next round gives the right value going forward, but ``∇`` stops with the message that a variable needed for the gradient was modified by an in-place operation. A write that is only read afterwards, in a sum for example, was no problem. Wherever the code writes an element and reads it again, it builds a new array instead, as ``pgs`` does with ``x = for j:ℕ(n_rows) → x[j] + δ(i, j) * (xi - x[j])``. This is why ``δ`` appears in the contact solver and in the dynamics.
 
 Training the Torques with Adam
 ------------------------------
@@ -1278,12 +1307,12 @@ The line ``G[:, fingers:n_joints] = 0.0`` keeps the two finger torques at zero. 
 
     Six steps are far too short for the ball to reach the target, so the loss moves only in the sixth decimal. What this run shows is that the update does what the gradient predicts. To first order every arm entry moves by :math:`\mathrm{lr}` against its gradient, so the loss should fall by :math:`\mathrm{lr}\, \sum \lvert G \rvert = 0.001 \cdot 7.88 \cdot 10^{-4} = 7.9 \cdot 10^{-7}` in the first epoch. It falls from 0.18902842 to 0.18902764, which is :math:`7.8 \cdot 10^{-7}` against the :math:`7.9 \cdot 10^{-7}` predicted. The next two epochs end at 0.18902685 and 0.18902606.
 
-Checking Against Qiao et al.
-----------------------------
+Checking the Panda Model
+------------------------
 
-Agreement between two programs says little unless the programs could have disagreed. The checks below are chosen so that each one fails for a particular kind of mistake, and Table 1 lists them. Some have an answer that no code is needed for. The others are comparisons with independent implementations, Pinocchio for the arm and the code released with the paper [DiffArticulated]_ for the contact and the gradient.
+Agreement between two programs says little unless the programs could have disagreed. The checks below are chosen so that each one fails for a particular kind of mistake, and Table 5 lists them. Some have an answer that no code is needed for. The others are comparisons with independent implementations, Pinocchio for the arm and the code released with the paper [DiffArticulated]_ for the contact and the gradient.
 
-.. list-table:: Table 1: Checks of the Panda model.
+.. list-table:: Table 5: Checks of the Panda model.
     :header-rows: 1
     :widths: 30 36 34
 
@@ -1317,69 +1346,34 @@ The settings of each check are given in the paragraphs below. Physika runs in si
 Physics With a Known Answer
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Two checks need no reference program. An arm that is held still has :math:`\dot q = 0` and :math:`\ddot q = 0`, and equation :math:`\eqref{eom}` then says that the torque must cancel the gravity term, :math:`\tau = h`. For gravity alone :math:`h` is the slope of the potential energy :math:`U` with respect to the joint angles. The torque that Physika needs to hold the arm, taken from its own accelerations as :math:`-M \ddot q` at zero torque, can therefore be compared with a slope of :math:`U` obtained by differentiating the heights of the centres of mass that ``frames`` gives. In the pose :math:`q = (0.3, -0.5, 0.2, -1.5, 0.4, 1.2, 0.1)` with the fingers at 0.02 and 0.03 m, the first joint turns about the vertical, so gravity asks nothing of it, while the second needs -20.5806 N m both ways and the fourth 35.8861 N m. All nine agree to :math:`6 \cdot 10^{-7}` of the largest. This tests the mass matrix and the gravity term together, but only at rest.
+Two checks need no other program, because plain physics already gives the answer.
 
-Motion needs its own check. With no torque and no gravity nothing does work on the arm, so its kinetic energy :math:`\tfrac{1}{2} \dot q^\top M \dot q` has to stay constant however the joints swing. Starting from a mix of joint speeds, the energy stays at 1.91540 J over 400 steps of one millisecond, changing by 2e-7 in relative terms. The velocity terms :math:`c` and :math:`p^A` of the dynamics section are the only ones that matter here, and a wrong sign in any of them would drain or pump energy within a few steps.
+The first is an arm that is held still. It does not accelerate, so the torque at the joints has to cancel gravity exactly. Physika gives that torque through its own accelerations, and we compare it with how fast the potential energy changes as each joint turns, worked out from the heights of the centres of mass. In the pose :math:`q = (0.3, -0.5, 0.2, -1.5, 0.4, 1.2, 0.1)` with the fingers at 0.02 and 0.03 m, the second joint needs -20.5806 N m by both routes and the fourth needs 35.8861 N m. The first joint turns about the vertical, so gravity asks nothing of it. All nine agree to :math:`6 \cdot 10^{-7}` of the largest. This tests the mass matrix and gravity together, but only at rest.
+
+The second check has the arm moving. With no torque and no gravity nothing does work on it, so its kinetic energy cannot change however the joints swing. Starting from a mix of joint speeds, the energy stays at 1.91540 J over 400 steps of one millisecond and changes by 2e-7 in relative terms. A wrong sign in any velocity term would drain or pump energy within a few steps.
 
 Against Other Implementations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Pinocchio is a widely used rigid-body library with its own articulated-body algorithm, and it reads the same URDF [Pinocchio]_. At twenty random poses with random velocities and torques, the accelerations agree to a few parts in :math:`10^7`, both with the small gravity of the throw and with 9.81, so the small gravity is not hiding a mistake.
 
-The throw is the real test of the contact. The released script was run for 60 epochs and its torque table recorded. Physika is given that table and the same starting state, and the two runs are compared step by step for the full 10 s.
+The throw is the real test of the contact. The released script was run for 60 epochs and its torque table was recorded. Physika is run with that table and the same starting state, and the two runs are compared step by step for the full 10 s.
 
-The arm differs by at most :math:`1.2 \cdot 10^{-6}` rad and the ball by :math:`1.2 \cdot 10^{-7}` m, and both end 2.7436 cm from the target. The difference between the two runs grows in small steps and then stays flat, which is how rounding behaves when one program works in single precision and the other in double. The ball leaves the fingers after about 5.4 s, so the second half of the path is free flight, but any error in the finger contact before that would have shown up in the release velocity and then in everything after it.
+The two runs stay almost identical, and both end 2.7436 cm from the target. Table 5 gives the largest differences. They grow in small steps and then stay flat, which is how rounding behaves when one program works in single precision and the other in double. So the contact model behaves like the released code.
 
 The Gradient
 ~~~~~~~~~~~~
 
-Matching trajectories do not guarantee matching gradients, because a gradient can be wrong at a clamp or a switch that the trajectory barely touches. Two checks are made. The first asks whether ``∇`` is the derivative of Physika's own code: changing a single torque by :math:`\pm 0.02` N m and watching the loss gives a slope within 0.2 % of ``∇``, as in :ref:`panda-gradient`. The second asks whether that derivative is also the one of the released model. The released code has a backward pass written by hand, and for 600 steps and the seven arm joints the two give 4200 numbers. The largest differs by :math:`1.9 \cdot 10^{-5}` while the largest entry is :math:`3.3 \cdot 10^{-2}`, the relative difference of the whole vector is :math:`6 \cdot 10^{-4}`, and the cosine of the angle between the two vectors is 1.000000. The differences are largest in the first steps, where the backward sweep is longest, and fall to :math:`4.6 \cdot 10^{-6}` in the last hundred. The loss in that comparison follows the ball for 600 steps and then adds its free flight, which is exact once nothing touches it.
+Matching trajectories do not guarantee matching gradients, because a gradient can be wrong at a clamp or a switch that the trajectory barely touches. Two checks are made. The first asks whether the gradient is the derivative of Physika's own code: changing a single torque by :math:`\pm 0.02` N m and watching the loss gives a slope within 0.2 % of the gradient, as in :ref:`panda-gradient`. The second asks whether that derivative is also the one of the released model. The released code has a backward pass written by hand, and for 600 steps and the seven arm joints the two give 4200 numbers. The largest differs by :math:`1.9 \cdot 10^{-5}` while the largest entry is :math:`3.3 \cdot 10^{-2}`, the relative difference of the whole vector is :math:`6 \cdot 10^{-4}`, and the cosine of the angle between the two vectors is 1.000000. The differences are largest in the first steps, where the backward sweep is longest, and fall to :math:`4.6 \cdot 10^{-6}` in the last hundred. The loss in that comparison follows the ball for 600 steps and then adds its free flight, which is exact once nothing touches it.
 
-Taking ``∇`` of a rollout of 600 steps stores every step for the backward pass, at roughly 80 MB per step, so about 48 GB for 600 steps, far more than the 7 GB of the machine used here. The comparison therefore applies the backward sweep of equation :math:`\eqref{adjoint}` one step at a time. The states are stored in a forward pass, and for each step from the last to the first, PyTorch's autograd, which is what ``∇`` calls, differentiates ``sim.step`` once and passes the result on. This is the same recursion with the same derivative. It took 18 minutes on two CPU cores, against about 0.3 s for the released C++. The code on this page is meant for reading and for checking, not for speed.
+Taking the gradient of a rollout of 600 steps stores every step for the backward pass, at roughly 80 MB per step, so about 48 GB for 600 steps, far more than the 7 GB of the machine used here. The comparison therefore applies the backward sweep of equation :math:`\eqref{adjoint}` one step at a time. The states are stored in a forward pass, and for each step from the last to the first, PyTorch's autograd, which is what Physika uses for the gradient, differentiates ``sim.step`` once and passes the result on. This is the same recursion with the same derivative. It took 18 minutes on two CPU cores, against about 0.3 s for the released C++. The code on this page is meant for reading and for checking, not for speed.
 
 Summary
 -------
 
 The Panda arm was built from its URDF file in one program, step by step. Its joint transforms and inertias come from the file, the positions of all the links from the chain of transforms, and the accelerations from the articulated-body algorithm. The ball and the two finger boxes are linked through a contact problem that is solved by projected Gauss-Seidel. One time step puts these together, and a throw is that step repeated. The loss is the distance of the ball from the target at the end, divided by :math:`\sqrt{3}`.
 
-Figure 4 collects the equations of one throw in the order the program uses them. The numbers in the boxes are the numbers of the equations on this page. Add the following helper to ``physika/runtime.py``:
-
-.. code-block:: python
-
-    def draw_flow(boxes, path="panda_throw_flow.png"):
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        from matplotlib.patches import FancyBboxPatch
-
-        fig, ax = plt.subplots(figsize=(7, 9.6), dpi=150)
-        ax.axis("off")
-        ax.set_xlim(0, 10)
-        ax.set_ylim(0, 10 * len(boxes))
-        for i, (title, formula, eqs, color) in enumerate(boxes):
-            y = 10 * (len(boxes) - i) - 8.6
-            ax.add_patch(FancyBboxPatch((0.4, y), 9.2, 7.6, boxstyle="round,pad=0.1", fc=color, ec="black"))
-            ax.text(5, y + 6.5, f"{title}   (eq. {eqs})", ha="center", fontsize=9, weight="bold")
-            ax.text(5, y + 3.2, formula, ha="center", va="center", fontsize=10)
-            if i < len(boxes) - 1:
-                ax.annotate("", (5, y - 1.7), (5, y - 0.1), arrowprops=dict(arrowstyle="-|>", lw=1.5))
-        fig.savefig(path, bbox_inches="tight")
-        plt.close(fig)
-
-Each box is a title, a formula, the equation numbers and a colour. The boxes of the call below give the picture:
-
-.. code-block:: python
-
-    boxes = [
-        ("Free motion", r"$\ddot q = M^{-1}(\tau - h)$,  $\dot q^{*} = \dot q + \Delta t\,\ddot q$,  $v^{*} = v + \Delta t\,g$", "16, 33", "#e8f0e0"),
-        ("Contact rows", r"$J_a = n^\top J_c$,  $J_b = [\,r_b \times n,\; n\,]$,  $s = J_a \dot q - J_b u$", "15, 26, 30", "#e0e8f5"),
-        ("Contact impulses", r"$A = J_a M^{-1} J_a^\top + J_b M_b^{-1} J_b^\top + \mathrm{cfm}\,\mathbf{1}$,  $x \geq 0,\; Ax - b \geq 0$", "28, 29, 31", "#e0e8f5"),
-        ("New state", r"$\dot q^{+} = \dot q^{*} + M^{-1} J_a^\top x$,   $q^{+} = q + \Delta t\,\dot q^{+}$   (repeat $n_h$ times)", "34, 35", "#e8f0e0"),
-        ("Loss", r"$L = \sqrt{\Vert p_N - p^\star \Vert^2 / 3}$", "37", "#f5e8d8"),
-        ("Backward pass, $\\nabla$", r"$\lambda_k = (\partial F / \partial z_k)^\top \lambda_{k+1}$,   $\partial L / \partial T_k = (\partial F / \partial T_k)^\top \lambda_{k+1}$", "38", "#f5e8d8"),
-        ("Adam update of the torques", r"$T \leftarrow T - \mathrm{lr}\;\hat m / (\sqrt{\hat v} + \epsilon)$", "39", "#f5e8d8"),
-    ]
-    draw_flow(boxes)
+Figure 4 collects the equations of one throw in the order the program uses them. The numbers in the boxes are the numbers of the equations on this page.
 
 .. figure:: /_static/tutorial_files/panda_throw_flow.png
    :alt: Flowchart of one throw, from the free motion of the arm through the contact rows, the contact impulses and the new state, then the loss, the backward pass and the Adam update.
@@ -1388,7 +1382,7 @@ Each box is a title, a formula, the equation numbers and a colour. The boxes of 
 
    Figure 4: The equations of one throw, from the free motion of the arm to the update of the torques, following the contact formulation of [Qiao2021]_. The green boxes advance the state, the blue boxes solve the contact between the fingers and the ball, and the orange boxes train the torques.
 
-No backward pass was written for any of it. ``∇`` takes the gradient of the loss with respect to every torque straight from the code of the throw, and Adam uses it to change the torques. Against Pinocchio for the arm and the code released with the paper for the throw, the trajectory of the arm and the ball over 1000 steps agrees to :math:`10^{-6}` and the gradient to :math:`6 \cdot 10^{-4}` relative. The price is time. Physika needs minutes for what the C++ does in a fraction of a second. The next section holds the full code.
+No backward pass was written for any of it. The gradient of the loss comes straight from the code of the throw, and Adam uses it to change the torques. The result matches the released code. The next section holds the full code.
 
 Full Code
 ---------
@@ -1404,22 +1398,32 @@ The complete program is below. It prints the position of the origin of link 6 at
     fingers: ℕ = n_joints - n_fingers
     n_frames: ℕ = n_joints + 1
     n_ball: ℕ = n_spatial
-    n_cd: ℕ = 1 + 3 * n_space
+    cd_n: ℕ = 1
+    cd_a: ℕ = cd_n + n_space
+    cd_b: ℕ = cd_a + n_space
+    n_cd: ℕ = cd_b + n_space
     n_rows: ℕ = 2 * n_fingers
-    n_cols: ℕ = n_joints + n_ball + 1
+    n_dl: ℕ = n_joints + n_ball
+    dl_v: ℕ = n_joints + n_space
+    n_cols: ℕ = n_dl + 1
     z_ball: ℕ = 2 * n_joints
     n_z: ℕ = z_ball + 3 * n_space
+    i_p: ℕ = z_ball
+    i_v: ℕ = i_p + n_space
+    i_ω: ℕ = i_v + n_space
     Δt: ℝ = 0.01
     g: ℝ[n_space] = [0.0, 0.0, -1.0 / 980.0]
     p_0: ℝ[n_space] = [0.090644, -0.008667, 0.82423]
     q_0: ℝ[n_joints] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.02, 0.02]
 
-    I3: ℝ[n_space, n_space] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    I: ℝ[n_space, n_space] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
     Z3: ℝ[n_space, n_space] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    e_x: ℝ[n_space] = [1.0, 0.0, 0.0]
+    e_y: ℝ[n_space] = [0.0, 1.0, 0.0]
+    e_z: ℝ[n_space] = [0.0, 0.0, 1.0]
 
     def δ(a: ℝ, b: ℝ): ℝ:
-        w: ℝ = 1.0 - |a - b|
-        return (w + |w|) / 2.0
+        return max(0.0, 1.0 - |a - b|)
 
     def mv3(M: ℝ[n_space, n_space], v: ℝ[n_space]): ℝ[n_space]:
         return for i:ℕ(n_space) → ∑(for j:ℕ(n_space) → M[i, j] * v[j])
@@ -1442,14 +1446,17 @@ The complete program is below. It prints the position of the origin of link 6 at
 
     def rot_axis(axis: ℝ[n_space], q: ℝ): ℝ[n_space, n_space]:
         K: ℝ[n_space, n_space] = skew(axis)
-        return I3 + sin(q) * K + (1.0 - cos(q)) * (K @ K)
+        return I + sin(q) * K + (1.0 - cos(q)) * (K @ K)
 
-    def rot_rpy(a: ℝ[n_space]): ℝ[n_space, n_space]:
-        return rot_axis([0.0, 0.0, 1.0], a[2]) @ rot_axis([0.0, 1.0, 0.0], a[1]) @ rot_axis([1.0, 0.0, 0.0], a[0])
+    def rot_rpy(α: ℝ, β: ℝ, γ: ℝ): ℝ[n_space, n_space]:
+        R_z: ℝ[n_space, n_space] = rot_axis(e_z, γ)
+        R_y: ℝ[n_space, n_space] = rot_axis(e_y, β)
+        R_x: ℝ[n_space, n_space] = rot_axis(e_x, α)
+        return R_z @ R_y @ R_x
 
     def join6(w: ℝ[n_space], v: ℝ[n_space]): ℝ[n_spatial]:
         out: ℝ[n_spatial] = zeros(n_spatial)
-        out[0:n_space] = w
+        out[:n_space] = w
         out[n_space:n_spatial] = v
         return out
 
@@ -1471,10 +1478,6 @@ The complete program is below. It prints the position of the origin of link 6 at
     def crm(v: ℝ[n_spatial]): ℝ[n_spatial, n_spatial]:
         return block6(skew(v[0:n_space]), Z3, skew(v[n_space:n_spatial]), skew(v[0:n_space]))
 
-    def crf(v: ℝ[n_spatial]): ℝ[n_spatial, n_spatial]:
-        Vm: ℝ[n_spatial, n_spatial] = crm(v)
-        return Vmᵀ
-
     parent: ℝ[n_joints] = [-1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0]
     jt: ℝ[n_joints] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
     axis: ℝ[n_joints, n_space] = [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]]
@@ -1491,12 +1494,12 @@ The complete program is below. It prints the position of the origin of link 6 at
     zero_com: ℝ[n_space] = [0.0, 0.0, 0.0]
     hand_mass, zero_mass: ℝ = 0.81, 0.0
 
-    E1: ℝ[n_space, n_space] = rot_rpy(fx_rpy[0])
-    Eh: ℝ[n_space, n_space] = E1 @ rot_rpy(fx_rpy[1])
+    E1: ℝ[n_space, n_space] = rot_rpy(fx_rpy[0, 0], fx_rpy[0, 1], fx_rpy[0, 2])
+    Eh: ℝ[n_space, n_space] = E1 @ rot_rpy(fx_rpy[1, 0], fx_rpy[1, 1], fx_rpy[1, 2])
     rh: ℝ[n_space] = fx_xyz[0] + mv3(E1, fx_xyz[1])
-    Eg: ℝ[n_space, n_space] = Eh @ rot_rpy(gt_rpy)
+    Eg: ℝ[n_space, n_space] = Eh @ rot_rpy(gt_rpy[0], gt_rpy[1], gt_rpy[2])
     rg: ℝ[n_space] = rh + mv3(Eh, gt_xyz)
-    ET: ℝ[n_joints, n_space, n_space] = for i:ℕ(n_joints) → rot_rpy(rpy[i])
+    ET: ℝ[n_joints, n_space, n_space] = for i:ℕ(n_joints) → rot_rpy(rpy[i, 0], rpy[i, 1], rpy[i, 2])
     rT: ℝ[n_joints, n_space] = for i:ℕ(n_joints) → xyz[i]
     for f:ℕ(n_fingers):
         ET[fingers + f] = Eh @ ET[fingers + f]
@@ -1504,9 +1507,9 @@ The complete program is below. It prints the position of the origin of link 6 at
 
     def moved(m: ℝ, c: ℝ[n_space], E: ℝ[n_space, n_space], r: ℝ[n_space]): ℝ[n_spatial, n_spatial]:
         X: ℝ[n_spatial, n_spatial] = X_motion(E, r)
-        return Xᵀ @ spatial_inertia(m, c, Ic_urdf * I3, I3) @ X
+        return Xᵀ @ spatial_inertia(m, c, Ic_urdf * I, I) @ X
 
-    Is: ℝ[n_joints, n_spatial, n_spatial] = for i:ℕ(n_joints) → spatial_inertia(mass[i], com[i], Ic_urdf * I3, I3) + δ(i, hand_body) * (moved(zero_mass, zero_com, E1, fx_xyz[0]) + moved(hand_mass, hand_com, Eh, rh) + moved(zero_mass, zero_com, Eg, rg))
+    Is: ℝ[n_joints, n_spatial, n_spatial] = for i:ℕ(n_joints) → spatial_inertia(mass[i], com[i], Ic_urdf * I, I) + δ(i, hand_body) * (moved(zero_mass, zero_com, E1, fx_xyz[0]) + moved(hand_mass, hand_com, Eh, rh) + moved(zero_mass, zero_com, Eg, rg))
 
     def rot(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ): ℝ[n_space, n_space]:
         return for a:ℕ(n_space) → for b:ℕ(n_space) → F[k, a, b]
@@ -1522,26 +1525,19 @@ The complete program is below. It prints the position of the origin of link 6 at
         def joint_axis(j: ℕ) → ℝ[n_spatial]:
             return join6(axis[j] * (1.0 - jt[j]), axis[j] * jt[j])
         def q_ddot(q: ℝ[n_joints], q_dot: ℝ[n_joints], τ: ℝ[n_joints], gr: ℝ[n_space]) → ℝ[n_joints]:
-            X: ℝ[n_joints, n_spatial, n_spatial] = zeros(n_joints, n_spatial, n_spatial)
-            IA: ℝ[n_joints, n_spatial, n_spatial] = zeros(n_joints, n_spatial, n_spatial)
-            S: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
-            cc: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
+            X: ℝ[n_joints, n_spatial, n_spatial] = for i:ℕ(n_joints) → joint_transform(q, i)
+            S: ℝ[n_joints, n_spatial] = for i:ℕ(n_joints) → joint_axis(i)
+            IA: ℝ[n_joints, n_spatial, n_spatial] = Is
             v: ℝ[n_frames, n_spatial] = zeros(n_frames, n_spatial)
             pA: ℝ[n_joints, n_spatial] = zeros(n_joints, n_spatial)
             a: ℝ[n_frames, n_spatial] = zeros(n_frames, n_spatial)
-            z3: ℝ[n_space] = zeros(n_space)
             q_dd: ℝ[n_joints] = zeros(n_joints)
             for i:ℕ(n_joints):
-                Xi: ℝ[n_spatial, n_spatial] = joint_transform(q, i)
-                Si: ℝ[n_spatial] = joint_axis(i)
-                vJ: ℝ[n_spatial] = q_dot[i] * Si
-                vi: ℝ[n_spatial] = mv6(Xi, v[parent[i]]) + vJ
-                X[i] = Xi
-                S[i] = Si
+                vi: ℝ[n_spatial] = mv6(X[i], v[parent[i]]) + q_dot[i] * S[i]
                 v = for k:ℕ(n_frames) → v[k] + δ(i, k) * vi
-                cc[i] = mv6(crm(vi), vJ)
-                IA[i] = Is[i]
-                pA[i] = -mv6(crf(vi), mv6(Is[i], vi))
+                Vm: ℝ[n_spatial, n_spatial] = crm(vi)
+                pA[i] = -mv6(Vmᵀ, mv6(Is[i], vi))
+            cc: ℝ[n_joints, n_spatial] = for i:ℕ(n_joints) → mv6(crm(v[i]), q_dot[i] * S[i])
             for t:ℕ(n_joints):
                 j: ℕ = n_joints - 1 - t
                 Uj: ℝ[n_spatial] = mv6(IA[j], S[j])
@@ -1552,7 +1548,7 @@ The complete program is below. It prints the position of the origin of link 6 at
                 Xc: ℝ[n_spatial, n_spatial] = X[j]
                 IA = for k:ℕ(n_joints) → IA[k] + δ(parent[j], k) * (Xcᵀ @ Ia @ Xc)
                 pA = for k:ℕ(n_joints) → pA[k] + δ(parent[j], k) * mv6(Xcᵀ, pa)
-            a[n_joints] = join6(z3, -gr)
+            a[n_joints] = join6(zeros(n_space), -gr)
             for i:ℕ(n_joints):
                 a1: ℝ[n_spatial] = mv6(X[i], a[parent[i]]) + cc[i]
                 Ui: ℝ[n_spatial] = mv6(IA[i], S[i])
@@ -1562,7 +1558,7 @@ The complete program is below. It prints the position of the origin of link 6 at
             return q_dd
         def frames(q: ℝ[n_joints]) → ℝ[n_frames, n_space + 1, n_space]:
             F: ℝ[n_frames, n_space + 1, n_space] = zeros(n_frames, n_space + 1, n_space)
-            F[n_joints, 0:n_space] = I3
+            F[n_joints, 0:n_space] = I
             for i:ℕ(n_joints):
                 Rp: ℝ[n_space, n_space] = rot(F, parent[i])
                 Ri: ℝ[n_space, n_space] = Rp @ ET[i] @ rot_axis(axis[i], q[i] * (1.0 - jt[i]))
@@ -1601,36 +1597,31 @@ The complete program is below. It prints the position of the origin of link 6 at
     def clipv(x: ℝ, h: ℝ): ℝ:
         return (abs(x + h) - abs(x - h)) / 2.0
 
-    def box_contact(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ, pb: ℝ[n_space]): ℝ[n_cd]:
+    def box_contact(F: ℝ[n_frames, n_space + 1, n_space], k: ℕ, p: ℝ[n_space]): ℝ[n_cd]:
         Rm: ℝ[n_space, n_space] = rot(F, k)
-        c: ℝ[n_space] = org(F, k)
-        rel: ℝ[n_space] = mv3(Rmᵀ, pb - c)
-        cp: ℝ[n_space] = for i:ℕ(n_space) → clipv(rel[i], box_h[i])
-        diff: ℝ[n_space] = rel - cp
+        o: ℝ[n_space] = org(F, k)
+        ρ: ℝ[n_space] = mv3(Rmᵀ, p - o)
+        κ: ℝ[n_space] = for i:ℕ(n_space) → clipv(ρ[i], box_h[i])
+        diff: ℝ[n_space] = ρ - κ
         ln: ℝ = sqrt((diff @ diff))
-        Rd: ℝ[n_space] = mv3(Rm, diff)
-        nbx: ℝ[n_space] = -Rd / ln
-        pa: ℝ[n_space] = mv3(Rm, cp) + c
-        dist: ℝ = ln - r_ball
-        pbw: ℝ[n_space] = pa - dist * nbx
+        n: ℝ[n_space] = -mv3(Rm, diff) / ln
+        y_A: ℝ[n_space] = mv3(Rm, κ) + o
+        d: ℝ = ln - r_ball
+        y_B: ℝ[n_space] = y_A - d * n
         out: ℝ[n_cd] = zeros(n_cd)
-        out[0] = dist
-        out[1:1 + n_space] = nbx
-        out[1 + n_space:1 + 2 * n_space] = pa
-        out[1 + 2 * n_space:n_cd] = pbw
+        out[0] = d
+        out[cd_n:cd_a] = n
+        out[cd_a:cd_b] = y_A
+        out[cd_b:n_cd] = y_B
         return out
 
     def friction_dir(nb: ℝ[n_space], lat: ℝ[n_space], ll: ℝ, tol: ℝ): ℝ[n_space]:
         fr: ℝ[n_space] = for i:ℕ(n_space) → lat[i] / (ll + eps_dir)
         if ll < tol:
+            t: ℝ[n_space] = cross3(e_z, nb)
             if nb[2] * nb[2] > 0.5:
-                a: ℝ = nb[1] * nb[1] + nb[2] * nb[2]
-                kk: ℝ = 1.0 / sqrt(a)
-                fr = for i:ℕ(n_space) → δ(i, 1) * (-nb[2] * kk) + δ(i, 2) * (nb[1] * kk)
-            else:
-                a2: ℝ = nb[0] * nb[0] + nb[1] * nb[1]
-                k2: ℝ = 1.0 / sqrt(a2)
-                fr = for i:ℕ(n_space) → δ(i, 0) * (-nb[1] * k2) + δ(i, 1) * (nb[0] * k2)
+                t = cross3(e_x, nb)
+            fr = t / sqrt((t @ t))
         return fr
 
     def pgs(A: ℝ[n_rows, n_rows], b: ℝ[n_rows]): ℝ[n_rows]:
@@ -1666,10 +1657,10 @@ The complete program is below. It prints the position of the origin of link 6 at
         def contact_rows(F: ℝ[n_frames, n_space + 1, n_space], link: ℕ, cd: ℝ[n_cd], qd: ℝ[n_joints], pb: ℝ[n_space], vb: ℝ[n_space], wb: ℝ[n_space]) → ℝ[2, n_cols]:
             out: ℝ[2, n_cols] = zeros(2, n_cols)
             if cd[0] < 0.0:
-                nb: ℝ[n_space] = cd[1:1 + n_space]
-                Jc: ℝ[n_joints, n_space] = arm.point_jacobian(F, link, cd[1 + n_space:1 + 2 * n_space])
+                nb: ℝ[n_space] = cd[cd_n:cd_a]
+                Jc: ℝ[n_joints, n_space] = arm.point_jacobian(F, link, cd[cd_a:cd_b])
                 va: ℝ[n_space] = for a:ℕ(n_space) → ∑(for j:ℕ(n_joints) → Jc[j, a] * qd[j])
-                rb: ℝ[n_space] = cd[1 + 2 * n_space:n_cd] - pb
+                rb: ℝ[n_space] = cd[cd_b:n_cd] - pb
                 rel: ℝ[n_space] = va - vb - cross3(wb, rb)
                 nrv: ℝ = (nb @ rel)
                 lat: ℝ[n_space] = rel - nrv * nb
@@ -1678,15 +1669,15 @@ The complete program is below. It prints the position of the origin of link 6 at
                 b_f: ℝ = -(fr @ rel)
                 out[0, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(n_space) → Jc[j, a] * nb[a])
                 out[1, 0:n_joints] = for j:ℕ(n_joints) → ∑(for a:ℕ(n_space) → Jc[j, a] * fr[a])
-                out[0, n_joints:n_joints + n_space] = cross3(rb, nb)
-                out[0, n_joints + n_space:n_joints + n_ball] = nb
-                out[1, n_joints:n_joints + n_space] = cross3(rb, fr)
-                out[1, n_joints + n_space:n_joints + n_ball] = fr
+                out[0, n_joints:dl_v] = cross3(rb, nb)
+                out[0, dl_v:n_dl] = nb
+                out[1, n_joints:dl_v] = cross3(rb, fr)
+                out[1, dl_v:n_dl] = fr
                 out[0, n_cols - 1] = b_n
                 out[1, n_cols - 1] = b_f
             return out
-        def contact_delta(q: ℝ[n_joints], qd: ℝ[n_joints], pb: ℝ[n_space], vb: ℝ[n_space], wb: ℝ[n_space]) → ℝ[n_joints + n_ball]:
-            res: ℝ[n_joints + n_ball] = zeros(n_joints + n_ball)
+        def contact_delta(q: ℝ[n_joints], qd: ℝ[n_joints], pb: ℝ[n_space], vb: ℝ[n_space], wb: ℝ[n_space]) → ℝ[n_dl]:
+            res: ℝ[n_dl] = zeros(n_dl)
             F: ℝ[n_frames, n_space + 1, n_space] = arm.frames(q)
             touching: ℝ = 0.0
             c: ℝ[n_fingers, n_cd] = zeros(n_fingers, n_cd)
@@ -1713,30 +1704,30 @@ The complete program is below. It prints the position of the origin of link 6 at
                 cf[0:n_fingers] = x[0:n_fingers]
                 cf[n_fingers:n_rows] = x[0:n_fingers]
                 res[0:n_joints] = for j:ℕ(n_joints) → ∑(for r:ℕ(n_rows) → W[r, j] * cf[r])
-                res[n_joints:n_joints + n_ball] = for k:ℕ(n_ball) → -Mb_inv[k] * ∑(for r:ℕ(n_rows) → rb[r, k] * x[r])
+                res[n_joints:n_dl] = for k:ℕ(n_ball) → -Mb_inv[k] * ∑(for r:ℕ(n_rows) → rb[r, k] * x[r])
             return res
         def step(z: ℝ[n_z], τ: ℝ[n_joints]) → ℝ[n_z]:
             q: ℝ[n_joints] = z[0:n_joints]
             q_dot: ℝ[n_joints] = z[n_joints:z_ball]
-            p: ℝ[n_space] = z[z_ball:z_ball + n_space]
-            v: ℝ[n_space] = z[z_ball + n_space:z_ball + 2 * n_space]
-            ω: ℝ[n_space] = z[z_ball + 2 * n_space:z_ball + 3 * n_space]
+            p: ℝ[n_space] = z[i_p:i_v]
+            v: ℝ[n_space] = z[i_v:i_ω]
+            ω: ℝ[n_space] = z[i_ω:n_z]
             gv: ℝ[n_space] = g
             q_dot_free: ℝ[n_joints] = q_dot + Δt * arm.q_ddot(q, q_dot, τ, gv)
             v_free: ℝ[n_space] = v + Δt * g
-            dl: ℝ[n_joints + n_ball] = contact_delta(q, q_dot_free, p, v_free, ω)
+            dl: ℝ[n_dl] = contact_delta(q, q_dot_free, p, v_free, ω)
             q_dot_new: ℝ[n_joints] = q_dot_free + dl[0:n_joints]
-            v_new: ℝ[n_space] = v_free + dl[n_joints + n_space:n_joints + n_ball]
+            v_new: ℝ[n_space] = v_free + dl[dl_v:n_dl]
             q_new: ℝ[n_joints] = q + Δt * q_dot_new
             z_new: ℝ[n_z] = zeros(n_z)
             z_new[0:n_joints] = for i:ℕ(n_joints) → q_new[i] + clampable[i] * (clipv(q_new[i], joint_limit) - q_new[i])
             z_new[n_joints:z_ball] = q_dot_new
-            z_new[z_ball:z_ball + n_space] = p + Δt * v_new
-            z_new[z_ball + n_space:z_ball + 2 * n_space] = v_new
-            z_new[z_ball + 2 * n_space:z_ball + 3 * n_space] = ω + dl[n_joints:n_joints + n_space]
+            z_new[i_p:i_v] = p + Δt * v_new
+            z_new[i_v:i_ω] = v_new
+            z_new[i_ω:n_z] = ω + dl[n_joints:dl_v]
             return z_new
         def end_position(z: ℝ[n_z]) → ℝ[n_space]:
-            return z[z_ball:z_ball + n_space]
+            return z[i_p:i_v]
         def loss(z: ℝ[n_z]) → ℝ:
             d: ℝ[n_space] = end_position(z) - target
             return sqrt((d @ d) / 3.0)
@@ -1752,7 +1743,7 @@ The complete program is below. It prints the position of the origin of link 6 at
 
     z0: ℝ[n_z] = zeros(n_z)
     z0[0:n_joints] = q_0
-    z0[z_ball:z_ball + n_space] = p_0
+    z0[i_p:i_v] = p_0
     F0: ℝ[n_frames, n_space + 1, n_space] = panda.frames(q_0)
     print(org(F0, 6))
     c_1: ℝ[n_cd] = box_contact(F0, fingers, p_0)
