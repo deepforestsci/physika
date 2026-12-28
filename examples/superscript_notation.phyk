@@ -62,7 +62,7 @@ print(ki)
 # -------------------------
 
 class Rectangle(length: ℝ, width: ℝ):
-    def diagonal() → R:
+    def diagonal() → ℝ:
         return sqrt(this.length² + this.width²)
 
 
