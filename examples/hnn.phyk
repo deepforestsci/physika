@@ -27,13 +27,6 @@ print(∂H⁄∂q)
 print(∂H⁄∂p)
 
 
-def get_1d_array_length(x: ℝ[m]): ℝ:
-    total, temp: ℝ = 0, 0
-    for i:
-        temp = x[i]
-        total += 1
-    return total
-
 # ------------------------------------------------------------
 # Activation Function
 # ------------------------------------------------------------
@@ -49,25 +42,25 @@ def loss(pred: ℝ[N], true: ℝ[N]): ℝ:
     (pred[0] - true[0]) ** 2.0 + (pred[1] - true[1]) ** 2.0
 
 
-class HamiltonianNet(W1: ℝ[M,N], b1: ℝ[M,1], W2: ℝ[1,M], b2: ℝ):
-    def λ(x: ℝ[N, 1]) → ℝ[2]:
-        H: ℝ[1, 1] = W2 @ tanh(W1 @ x + b1) + b2
-        ∂H⁄∂x: ℝ[2, 1] = ∇(H, x)
-        ∂h⁄∂q: ℝ = ∂H⁄∂x[0, 0]
-        ∂h⁄∂p: ℝ = ∂H⁄∂x[1, 0]
+class HamiltonianNet(W1: ℝ[M,N], b1: ℝ[M], W2: ℝ[1,M], b2: ℝ):
+    def λ(x: ℝ[N]) → ℝ[N]:
+        H: ℝ = (W2 @ tanh(W1 @ x + b1))[0] + b2
+        ∂H⁄∂x: ℝ[N] = ∇(H, x)
+        ∂h⁄∂q: ℝ = ∂H⁄∂x[0]
+        ∂h⁄∂p: ℝ = ∂H⁄∂x[1]
         [∂h⁄∂p, -∂h⁄∂q]
-    def train(train_X: ℝ[8, 2, 1], train_y: ℝ[8, 2], epochs: ℕ, lr: R) → ℝ:
+    def train(train_X: ℝ[8, 2], train_y: ℝ[8, 2], epochs: ℕ, lr: R) → ℝ:
         for epoch:ℕ(epochs):
             lo: ℝ = 0
             for i:ℕ(8)
-                state: ℝ[2, 1] = train_X[i]
-                target: ℝ[2, 1] = train_y[i]
+                state: ℝ[2] = train_X[i]
+                target: ℝ[2] = train_y[i]
                 prediction: ℝ[2] = this(state)
                 lo: ℝ = loss(prediction, target)
                 learnable_grads: list = ∇(lo, this.learnable_params)
                 this.update_params(lr, learnable_grads)
         lo
-    def evaluate(X: ℝ[8,2,1], y: ℝ[8,2]) → ℝ:
+    def evaluate(X: ℝ[8,2], y: ℝ[8,2]) → ℝ:
         total_loss: ℝ = 0
         for j:ℕ(8):
             pred: ℝ[2] = this(X[j])
@@ -83,26 +76,26 @@ class HamiltonianNet(W1: ℝ[M,N], b1: ℝ[M,1], W2: ℝ[1,M], b2: ℝ):
 # Training Data: Simple Harmonic Oscillator
 # x = [q, p], target = [dq/dt, dp/dt] = [p, -q]
 # ------------------------------------------------------------
-X: ℝ[8,2,1] = [
-    [[0.0],[1.0]],
-    [[1.0],[0.0]],
-    [[0.0],[-1.0]],
-    [[-1.0],[0.0]],
-    [[0.5],[0.5]],
-    [[-0.5],[-0.5]],
-    [[0.7],[-0.7]],
-    [[-0.7],[0.7]]
+X: ℝ[8,2] = [
+    [0.0, 1.0],
+    [1.0, 0.0],
+    [0.0, -1.0],
+    [-1.0, 0.0],
+    [0.5, 0.5],
+    [-0.5, -0.5],
+    [0.7, -0.7],
+    [-0.7, 0.7]
 ]
 
 y: ℝ[8,2] = [
-    [1.0,0.0],
-    [0.0,-1.0],
-    [-1.0,0.0],
-    [0.0,1.0],
-    [0.5,-0.5],
-    [-0.5,0.5],
-    [-0.7,-0.7],
-    [0.7,0.7]
+    [1.0, 0.0],
+    [0.0, -1.0],
+    [-1.0, 0.0],
+    [0.0, 1.0],
+    [0.5, -0.5],
+    [-0.5, 0.5],
+    [-0.7, -0.7],
+    [0.7, 0.7]
 ]
 
 # ------------------------------------------------------------
@@ -110,12 +103,16 @@ y: ℝ[8,2] = [
 # ------------------------------------------------------------
 
 # helper function to Initialize weights through random sample
-def rand_array(n:ℝ, m:ℝ, μ:ℝ): ℝ[n, m]:
+
+def rand_array(n:ℝ, μ:ℝ): ℝ[n]:
+    return for i:ℕ(n) → μ * eps ~ 𝒩(0.0, 1.0)
+
+def rand_2d_array(n:ℝ, m:ℝ, μ:ℝ): ℝ[n, m]:
     return for i:ℕ(n) → for j:ℕ(m) → μ * eps ~ 𝒩(0.0, 1.0)
 
-W1: ℝ[16,2] = rand_array(16, 2, 0.05)
-b1: ℝ[16,1] = rand_array(16, 1, 0.05)
-W2: ℝ[1,16] = rand_array(1, 16, 0.05)
+W1: ℝ[16,2] = rand_2d_array(16, 2, 0.05)
+b1: ℝ[16] = rand_array(16, 0.05)
+W2: ℝ[1,16] = rand_2d_array(1, 16, 0.05)
 b2: ℝ = 0.0
 
 
