@@ -1213,7 +1213,7 @@ def matmul_op(t1: Optional[Type], t2: Optional[Type],
 
     # Mixed rank:
     # if one 1D and one 3D or higher, returns error.
-    # suggest explicit 2D form
+    # suggest explicit form
     if r1 == 1 or r2 == 1:
         if r1 == 1:
             ones = ",".join(["1"] * (r2 - 1))
