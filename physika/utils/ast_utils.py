@@ -5,6 +5,7 @@ from typing import Any, Callable, Collection, Literal, Union, cast, Optional
 from physika.utils.print_utils import print_unified_ast
 from physika.elf import REGISTRY
 from physika.units import infer_unit, unit_to_str, UnitError
+from physika.utils.lexer_utils import resolve_superscript_names
 # AST TYPE DEFINITIONS
 # The parser produces a tree of tagged tuples.  Every non-leaf node is a
 # tuple whose first element is a string (tag) and whose remaining elements are
@@ -2104,6 +2105,9 @@ def build_unified_ast(
     for stmt in program_ast:
         if stmt is not None:
             unified["program"].append(stmt)
+
+    # resolve superscript names
+    unified = resolve_superscript_names(unified)
 
     if print_ast:
         print("\n=== UNIFIED AST ===")
