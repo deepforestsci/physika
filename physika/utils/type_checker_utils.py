@@ -785,7 +785,8 @@ def from_typespec(ts: Any) -> Optional[Type]:
             # Converts dimensions to TDim
             dims = tuple(
                 (TDim(d) if isinstance(d, str) else d, v) for d, v in ts[1])
-            return TTensor(dims)
+            dtype = "ℂ" if len(ts) > 2 and ts[2] == "ℂ" else "ℝ"
+            return TTensor(dims, dtype)
         if ts[0] == "func_type":
             # Recursively convert parameter and return type specs
             return TFunc((from_typespec(ts[1]), ), from_typespec(ts[2]))

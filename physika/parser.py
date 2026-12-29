@@ -76,7 +76,10 @@ def p_type_tangent(p):
 
 def p_type_tensor(p):
     """type_spec : TYPE LBRACKET dimension_list RBRACKET"""
-    p[0] = ("tensor", p[3])
+    if p[1] in ("ℂ", "C"):
+        p[0] = ("tensor", p[3], "ℂ")
+    else:
+        p[0] = ("tensor", p[3])
 
 
 def p_type_with_unit(p):
