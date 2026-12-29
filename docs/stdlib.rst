@@ -18,4 +18,4 @@ Linear solvers
 The linear solvers module provides differentiable functions for solving linear systems.
 The following functions are currently available:
 
-* `Gaussian elimination method <https://github.com/deepforestsci/physika/blob/main/physika/Std/linear_solvers.phyk#L42>`_ 
+* `Gaussian elimination method <https://github.com/deepforestsci/physika/blob/main/physika/std/linear_solvers.phyk>`_ 
