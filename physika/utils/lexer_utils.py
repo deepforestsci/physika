@@ -1,9 +1,9 @@
 from typing import Any
+import unicodedata
 
 POWERS = {
     "²": ("_sq", 2),
 }
-import unicodedata
 
 # same as SUB (lexer.py) but as list of numbers
 _SUB_CODEPOINTS = [
@@ -18,8 +18,10 @@ _MANGLE = {
         char: suffix
         for char, (suffix, _) in POWERS.items()
     },
-    **{chr(c): "_" + unicodedata.normalize("NFKC", chr(c))
-       for c in _SUB_CODEPOINTS},
+    **{
+        chr(c): "_" + unicodedata.normalize("NFKC", chr(c))
+        for c in _SUB_CODEPOINTS
+    },
 }
 
 
