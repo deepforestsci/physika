@@ -31,6 +31,8 @@ from physika.utils.ast_utils import (
     introduced_dims,
 )
 
+from tests.conftest import run_phyk
+
 VALID_TAGS = set(
     get_args(ExprTag) + get_args(StmtTag) + get_args(BodyStmtTag) +
     get_args(TypeTag))
@@ -1018,3 +1020,28 @@ class TestGenerateStatement:
         assert generate_statement(node,
                                   set(),
                                   solve_bindings={"z": ("num", 1)}) is None
+
+
+class TestImplicitReturn:
+    """
+    Tests for `p_statement_function` and `p_statement_function_with_body`
+    parser rules.
+    """
+
+    def test_p_statement_function(self):
+        # Test for `p_statement_function`
+        src = ("def square(x: ℝ): ℝ:\n"
+               "    x**2\n"
+               "square_results: ℝ = square(2.0)")
+        ns = run_phyk(src)
+        assert ns["square_results"] == 4.0
+
+    def test_p_statement_function_with_body(self):
+        # Test for `p_statement_function_with_body`
+        src = ("def kinetic_energy(mass: ℝ, velocity: ℝ): ℝ:\n"
+               "    speed: ℝ = velocity ** 2\n"
+               "    energy: ℝ = 0.5 * mass * speed\n"
+               "    energy\n"
+               "kinetic_energy_results: ℝ = kinetic_energy(1.0, 1.0)")
+        ns = run_phyk(src)
+        assert ns["kinetic_energy_results"] == 0.5

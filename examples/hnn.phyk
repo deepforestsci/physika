@@ -38,7 +38,7 @@ def get_1d_array_length(x: ℝ[m]): ℝ:
 # Activation Function
 # ------------------------------------------------------------
 def tanh(x: ℝ): ℝ:
-    return (exp(x) - exp(0.0 - x)) / (exp(x) + exp(0.0 - x))
+    (exp(x) - exp(-x)) / (exp(x) + exp(-x))
 
 # ------------------------------------------------------------
 # Hamiltonian Network with MSE loss (mean square error)
@@ -46,7 +46,7 @@ def tanh(x: ℝ): ℝ:
 
 
 def loss(pred: ℝ[N], true: ℝ[N]): ℝ:
-    return (pred[0] - true[0]) ** 2.0 + (pred[1] - true[1]) ** 2.0
+    (pred[0] - true[0]) ** 2.0 + (pred[1] - true[1]) ** 2.0
 
 
 class HamiltonianNet(W1: ℝ[M,N], b1: ℝ[M,1], W2: ℝ[1,M], b2: ℝ):
@@ -55,7 +55,7 @@ class HamiltonianNet(W1: ℝ[M,N], b1: ℝ[M,1], W2: ℝ[1,M], b2: ℝ):
         ∂H⁄∂x: ℝ[2, 1] = ∇(H, x)
         ∂h⁄∂q: ℝ = ∂H⁄∂x[0, 0]
         ∂h⁄∂p: ℝ = ∂H⁄∂x[1, 0]
-        return [∂h⁄∂p, -∂h⁄∂q]
+        [∂h⁄∂p, -∂h⁄∂q]
     def train(train_X: ℝ[8, 2, 1], train_y: ℝ[8, 2], epochs: ℕ, lr: R) → ℝ:
         for epoch:ℕ(epochs):
             lo: ℝ = 0
@@ -66,14 +66,14 @@ class HamiltonianNet(W1: ℝ[M,N], b1: ℝ[M,1], W2: ℝ[1,M], b2: ℝ):
                 lo: ℝ = loss(prediction, target)
                 learnable_grads: list = ∇(lo, this.learnable_params)
                 this.update_params(lr, learnable_grads)
-        return lo
+        lo
     def evaluate(X: ℝ[8,2,1], y: ℝ[8,2]) → ℝ:
         total_loss: ℝ = 0
         for j:ℕ(8):
             pred: ℝ[2] = this(X[j])
             current_loss: ℝ = loss(pred, y[j])
             total_loss: ℝ = total_loss + current_loss
-        return total_loss / 8
+        total_loss / 8
     def update_params(lr: ℝ, learnable_grads: list):
         for idx:
             this.learnable_params[idx] = this.learnable_params[idx] - lr * learnable_grads[idx]
