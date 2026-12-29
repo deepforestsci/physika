@@ -1,0 +1,75 @@
+
+def complex_mm(x: ℝ[M,K,2], y: ℝ[K,N,2]): ℝ[M,N,2]:
+    xr = x[:,:,0]
+    xi = x[:,:,1]
+    yr = y[:,:,0]
+    yi = y[:,:,1]
+    zr = (xr @ yr) + (xi @ yi)
+    zi = (xi @ yr) - (xr @ yi)
+    return stack_dim(zr, zi, 2)
+
+
+
+def so3_mm(x: ℝ[nspec,B,I,2], y: ℝ[nspec,I,O,2]): ℝ[nspec,B,O,2]:
+    zero: N = 0
+    nspec, B, I, C = size(x)
+    n, I2, O, C2 = size(y)
+    nl: N = 0
+    for l:N(nspec):
+        if l * (4*l*l - 1) / 3 == nspec:
+            nl = l
+    output: ℝ[nspec,B,O,2] = zeros(nspec,B,O,2)
+    begin: N = 0
+    for l:N(nl):
+        L = 2*l + 1
+        block = L*L
+        Fx0 = x[begin:begin+block]
+        Fx1 = view(Fx0,L,L,B,I,2)
+        Fx2 = transpose(Fx1,0,1)
+        Fx3 = transpose(Fx2,0,2)
+        Fx4 = transpose(Fx3,2,3)
+        Fx_final: ℝ[B*L,I*L,2] = view(Fx4,B*L,I*L,2)
+        Fy0 = y[begin:begin+block]
+        Fy1 = view(Fy0,L,L,I,O,2)
+        Fy2 = transpose(Fy1,0,2)
+        Fy_final: ℝ[I*L,L*O,2] = view(Fy2,I*L,L*O,2)
+        Fz = complex_mm(Fx_final,Fy_final)
+        Fz = view(Fz,B,L*L,O,2)
+        Fz = transpose(Fz,0,1)
+        output[begin:begin+block] = Fz
+        begin += block
+    return output
+
+
+
+
+
+
+
+
+#x: ℝ[2, 2, 2] = [
+#    [[1.0, 2.0], [3.0, 4.0]],
+#    [[5.0, 6.0], [7.0, 8.0]]
+#]
+
+#y: ℝ[2, 2, 2] = [
+#    [[2.0, 1.0], [4.0, 3.0]],
+#    [[6.0, 5.0], [8.0, 7.0]]
+#]
+
+#z = complex_mm(x, y)
+#print(size(z))
+#print(z)
+
+
+
+#x: ℝ[10,1,2,2] = zeros(10,1,2,2)
+#y: ℝ[10,2,3,2] = zeros(10,2,3,2)
+
+#x = ones(10,1,2,2)
+#y = ones(10,2,3,2)
+
+#z = so3_mm(x,y)
+
+#print(size(z))
+#print(z)

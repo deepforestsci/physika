@@ -1,0 +1,21 @@
+
+def arange(start: N, end: ℕ): ℝ[n]:
+    arr: ℝ[n] = for i: ℕ(start, end) → i
+    return arr
+
+def s2_near_identity_grid(max_beta: R, n_alpha: N, n_beta: N): ℝ[n,2]:
+    π: R = 3.141592653589793
+    beta = arange(1, n_beta+1) * max_beta / n_beta
+    alpha = arange(0, n_alpha) * (2.0*π/n_alpha)
+    grid: ℝ[n,2] = zeros(n_alpha*n_beta,2)
+    for i:N(n_beta):
+        for j:N(n_alpha):
+            grid[i*n_alpha+j,0] = beta[i]
+            grid[i*n_alpha+j,1] = alpha[j]
+    return grid
+
+π: R = 3.141592653589793
+
+#grid = s2_near_identity_grid(π/8, 8, 3)
+#print(size(grid))
+#print(grid)

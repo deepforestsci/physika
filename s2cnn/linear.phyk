@@ -1,0 +1,25 @@
+
+
+class Linear:
+    weight: ℝ[I,O]
+    bias: ℝ[B,O]
+    def λ(x: ℝ[B,I]) → ℝ[B,O]:
+        return x @ weight + bias
+    def update_params(lr: R, weight_gd: ℝ[I,O], bias_gd: ℝ[B,O]):
+        this.weight = this.weight - lr * weight_gd
+        this.bias = this.bias - lr * bias_gd
+
+B: N = 2
+I: N = 40
+O: N = 10
+
+weight = rand_2d_array(I,O,0.1)
+bias = zeros(B, O)
+
+linear: Linear = Linear(weight,bias)
+
+x = rand_2d_array(B,I,0.1)
+y = linear(x)
+
+#print(size(y))
+
