@@ -57,9 +57,9 @@ mass at three different speeds. Create a file ``first.phyk``:
 .. code-block:: text
 
    # kinetic energy of a 3 kg mass at speeds 1, 2 and 3 m/s
-   m : ℝ = 3.0
-   v : ℝ[3] = [1.0, 2.0, 3.0]
-   E : ℝ[3] = 0.5 * m * v * v
+   m : ℝ ← [kg] = 3.0
+   v : ℝ[3] ← [m, s**-1] = [1.0, 2.0, 3.0]
+   E : ℝ[3] ← [kg, m**2, s**-2] = 0.5 * m * v * v
    E
 
 Run it:
