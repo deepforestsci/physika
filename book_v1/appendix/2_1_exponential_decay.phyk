@@ -1,0 +1,49 @@
+def append(u: ℝ[n], v: ℝ): ℝ[n+1]:
+    return u + [v]
+
+# training code
+# dy/dt = -θy
+# here, θ is a parameter to learn
+
+def f(y: ℝ, θ: ℝ): ℝ:
+    return -θ * y
+
+timesteps: ℕ = 10
+Δt, y0: ℝ = 0.1, 1.0
+
+def solver(θ: ℝ, y0: ℝ, timesteps: ℕ, Δt: ℝ): ℝ[timesteps+1]:
+    y_array: ℝ[1] = [y0]
+    y: ℝ = y0
+    for i:ℕ(timesteps):
+        dy: ℝ = f(y, θ)
+        y += Δt * dy
+        y_array = append(y_array, y)
+    return y_array
+
+true_θ: ℝ = 2.0
+y_true: ℝ[timesteps+1] = solver(true_θ, y0, timesteps, Δt)
+
+
+def calculate_loss(θ: ℝ, y0: ℝ, timesteps: ℕ, Δt: ℝ): ℝ:
+    y_predicted: ℝ[timesteps+1] = solver(θ, y0, timesteps, Δt)
+    L: ℝ = 0.0
+    for i:ℕ(timesteps+1):
+        L += (y_predicted[i] - y_true[i]) ** 2
+    return L/timesteps+1
+
+θ: ℝ = 1.0
+lr: ℝ = 0.1
+
+# ------------------------------------------------------------------
+# set epoch value to 1000, here we have set it to 1 to just test 
+# physika code through tests/test_book_v1.py
+# ------------------------------------------------------------------
+epochs: ℕ = 1
+
+for i:ℕ(epochs):
+    l: ℝ = calculate_loss(θ, y0, timesteps, Δt)
+    g: ℝ = ∇(l, θ)
+    θ: ℝ = θ - lr * g
+
+y_predicted: ℝ[timesteps+1] = solver(θ, y0, timesteps, Δt)
+#plot_trajectories(y_true, y_predicted)
