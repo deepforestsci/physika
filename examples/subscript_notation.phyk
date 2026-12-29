@@ -6,6 +6,7 @@
 # * function level
 # * class level
 # * differentiability
+# * subscript with superscript
 # ----------------------------
 
 
@@ -61,16 +62,16 @@ print(eₖ)
 # --------------------
 
 class Particle:
-    m₁, x₀, vₓ : ℝ
-    def position(t: ℝ) : ℝ:
+    m₁, x₀, vₓ: ℝ
+    def position(t: ℝ): ℝ:
         return this.x₀ + this.vₓ * t
-    def energy() : ℝ:
+    def energy(): ℝ:
         return 0.5 * this.m₁ * this.vₓ * this.vₓ
 
-particle₁ : Particle = Particle(2.0, 1.0, 3.0)
+particle₁: Particle = Particle(2.0, 1.0, 3.0)
 
-pos₁ : ℝ = particle₁.position(2.0)
-eₖ₁ : ℝ = particle₁.energy()
+pos₁: ℝ = particle₁.position(2.0)
+eₖ₁: ℝ = particle₁.energy()
 
 print(pos₁)
 print(eₖ₁)
@@ -85,7 +86,16 @@ print(eₖ₁)
 def f(x₁ : ℝ): ℝ:
     return x₁**2
 
-xₐ : ℝ = 3.0
-fₐ : ℝ = f(xₐ)
-dfₐ : ℝ = grad(f(xₐ), xₐ)
+xₐ: ℝ = 3.0
+fₐ: ℝ = f(xₐ)
+dfₐ: ℝ = ∇(f(xₐ), xₐ)
 print(dfₐ)
+
+
+# ----------------------------
+# subscript with superscript
+# ----------------------------
+
+
+x₀_square: R = x₀²
+print(x₀_square)
