@@ -666,12 +666,15 @@ Inner dimensions must match.  Supported rank combinations:
 
 - Vector @ Vector (same length) → scalar ``ℝ`` (dot product).
 - Matrix @ Matrix (ℝ[m,n] @ ℝ[n,p]) → ℝ[m,p]. (And so on for higher ranks)
+- Matrix @ Vector (ℝ[m,n] @ ℝ[n]) → ℝ[m]. (matrix vector multiplication)
 - Incompatible shapes calls ``add_error``::
 
    # A : ℝ[2,3],  B : ℝ[3,4]
    expr_matmul(("matmul",("var","A"),("var","B")), ctx) → (ℝ[2,4], s)
    # u : ℝ[3],  v : ℝ[3]  →  dot product
    expr_matmul(("matmul",("var","u"),("var","v")), ctx) → (ℝ, s)
+   # x : ℝ[3, 2], y : ℝ[2]
+   expr_matmul(("matmul",("var","x"),("var","y")), ctx) → (ℝ[3], s)
 
 **expr_pow** (Exponentiation ``("pow", base, exponent)``)
 
