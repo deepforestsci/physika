@@ -97,5 +97,5 @@ print(dfₐ)
 # ----------------------------
 
 
-x₀_square: R = x₀²
+x₀_square: ℝ = x₀²
 print(x₀_square)
