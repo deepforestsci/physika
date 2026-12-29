@@ -44,3 +44,7 @@ class TestSubscript:
     def test_differentiability(self, ns):
         # Test differentiability
         assert ns["df_a"] == 6.0
+
+    def test_subscript_with_superscript(self, ns):
+        # Test for subscript + superscript
+        assert ns["x_0_square"] == 2.25
