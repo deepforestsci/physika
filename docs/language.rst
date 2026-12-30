@@ -1578,8 +1578,8 @@ See :ref:`Superscript notation <superscript-examples>` example file for examples
      - modifier letter small z
 
 
-Superscript notation
---------------------
+Subscript notation
+------------------
 
 Physika supports subscript characters as identifiers, See
 :ref:`Subscript notation <subscript-examples>` example file for examples.
