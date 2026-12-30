@@ -371,6 +371,10 @@ def emit_method(method: dict,
             body_sub = re.sub(this_re, 'self', to_expr(body))
             ret = replace_class_params(body_sub, all_params)
             method_lines.append(f"        return {ret}")
+    # Adds Implicit return when last stmt is function call
+    elif (method.get("return_type") is not None and statements
+          and statements[-1][0] == "body_call"):
+        method_lines[-1] = f"        return {method_lines[-1].lstrip()}"
 
     return method_lines
 
@@ -775,6 +779,24 @@ def make_parser_rules():
                 "body": None,
             }
 
+    def p_class_method_function_call_implicit_return(p):
+        """class_method : DEF LAMBDA LPAREN params RPAREN ARROW return_type COLON NEWLINE INDENT func_body_stmts DEDENT
+                        | DEF ID     LPAREN params RPAREN ARROW return_type COLON NEWLINE INDENT func_body_stmts DEDENT
+                        | DEF ID     LPAREN params RPAREN COLON return_type COLON NEWLINE INDENT func_body_stmts DEDENT
+                        | DEF ID     LPAREN RPAREN ARROW return_type COLON NEWLINE INDENT func_body_stmts DEDENT
+                        | DEF ID     LPAREN RPAREN COLON return_type COLON NEWLINE INDENT func_body_stmts DEDENT"""
+        # This rule adds implicit return to class method which has last
+        # stmt as function call.
+        # first 3 rules are from `p_class_method_params_body` and last 2 rules
+        # are from `p_class_method_no_params_body`
+        p[0] = {
+            "name": p[2],
+            "params": p[4] if len(p) == 13 else [],
+            "return_type": p[7] if len(p) == 13 else p[6],
+            "statements": p[11] if len(p) == 13 else p[10],
+            "body": None,
+        }
+
     def p_class_method_return_single(p):
         """class_method_return : RETURN func_expr NEWLINE
                                | func_expr NEWLINE"""
@@ -950,6 +972,7 @@ def make_parser_rules():
         p_class_method_params_simple,
         p_class_method_no_params_body,
         p_class_method_no_params_simple,
+        p_class_method_function_call_implicit_return,
         p_class_method_return_single,
         p_class_method_return_tuple,
         p_field_access,
