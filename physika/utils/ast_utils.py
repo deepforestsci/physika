@@ -1712,7 +1712,7 @@ def generate_function(
     # implicit return when last stmt is function call
     # `p_statement_function_body_only` handles it, with body=None
     # e.g
-    # def f_sq(x: R): R:
+    # def f_sq(x: ℝ): ℝ:
     #   f(x)
     elif statements and statements[-1][0] == "body_call":
         lines[-1] = f"    return {lines[-1].lstrip()}"
