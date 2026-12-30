@@ -20,7 +20,7 @@ def rand_array(n, m, μ):
     return torch.stack([torch.stack([(μ * torch.distributions.Normal(0.0, 1.0).rsample()) for _fi_j in range(int(m)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]]) for _fi_i in range(int(n)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
 
 def zeros(n, m):
-    return torch.stack([torch.stack([0.0 for _fi_j in range(int(m)) for j in [torch.tensor(float(_fi_j), device=DEVICE)]]) for _fi_i in range(int(n)) for i in [torch.tensor(float(_fi_i), device=DEVICE)]])
+    return torch.full((int(n), int(m), ), 0.0, device=DEVICE)
 
 # === Classes ===
 class Encoder(nn.Module):

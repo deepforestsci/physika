@@ -14,6 +14,29 @@ except ImportError:
 symbol_table: dict[str, dict] = {}
 print_separator: bool = False
 
+
+def define_symbol(name: str, kind: str, value: dict) -> None:
+    """Add a function, class or macro to ``symbol_table``.
+
+    A name can't be both a macro and a function or class, a later
+    definition would silently replace the earlier one. Raises ``NameError``,
+    PLY would take a ``SyntaxError`` raised in a grammar rule for a parse
+    error to recover from.
+
+    Examples
+    --------
+    >>> from physika.parser import define_symbol, symbol_table
+    >>> symbol_table.clear()
+    >>> define_symbol("twice", "macro", {"params": [], "template": None})
+    >>> symbol_table.clear()
+    """
+    old = symbol_table.get(name)
+    if old is not None and (old["type"] == "macro") != (kind == "macro"):
+        raise NameError(
+            f"'{name}' is defined both as a {old['type']} and as a {kind}")
+    symbol_table[name] = {"type": kind, "value": value}
+
+
 # PARSER
 precedence = (
     ("left", "PLUS", "MINUS"),
@@ -318,7 +341,7 @@ def p_statement_function(p):
         "statements": []
     }
 
-    symbol_table[name] = {"type": "function", "value": func_def}
+    define_symbol(name, "function", func_def)
     p[0] = ("func_def", name)
 
 
@@ -344,7 +367,7 @@ def p_statement_function_with_body(p):
         "statements": body_stmts
     }
 
-    symbol_table[name] = {"type": "function", "value": func_def}
+    define_symbol(name, "function", func_def)
     p[0] = ("func_def", name)
 
 
@@ -382,8 +405,375 @@ def p_statement_function_body_only(p):
         "statements": body_stmts
     }
 
-    symbol_table[name] = {"type": "function", "value": func_def}
+    define_symbol(name, "function", func_def)
     p[0] = ("func_def", name)
+
+
+def p_statement_syntax_notation(p):
+    """statement : DEF_SYNTAX SYNTAX_PATTERN COLON NEWLINE INDENT syntax_template DEDENT"""  # noqa: E501
+    # Notation macro, its uses are rewritten as calls by the lexer, which
+    # also reads the header into one SYNTAX_PATTERN token
+    # Example:
+    #   def-syntax iterate {step} from {x} while {c}:
+    #       phyk_while({c}, {step}, {x})
+    # Returns:
+    #   ("syntax_def", name) marking where the macro is defined, and a
+    #   symbol_table entry {"type": "macro", ...} under the name
+    #   "iterate from while", which no user identifier can collide with
+    p[0] = define_notation(p[2], p[6])
+
+
+def define_notation(pattern: list, template: tuple) -> tuple:
+    """Define the notation macro of ``pattern``, its uses are rewritten as
+    calls by the lexer.
+
+    The macro is stored in ``symbol_table`` under its call name, the
+    pattern's fixed words joined by spaces (``"twice on"``). Its params are
+    the pattern's holes and block, in order.
+
+    Parameters
+    ----------
+    pattern : list
+        ``("word", w)``, ``("hole", name)`` and a last ``("block", name)``
+        items, as ``parse_syntax_pattern`` reads them from the header.
+    template : tuple
+        AST of the macro's body, with ``("hole", name)`` nodes where the
+        holes go.
+
+    Examples
+    --------
+    >>> from physika.parser import define_notation, symbol_table
+    >>> symbol_table.clear()
+    >>> pattern = [("word", "twice"), ("hole", "f"), ("word", "on"),
+    ...            ("hole", "x")]
+    >>> define_notation(pattern, ("hole", "x"))
+    ('syntax_def', 'twice on')
+    >>> symbol_table["twice on"]
+    {'type': 'macro', 'value': {'params': ['f', 'x'], 'template': ('hole', 'x')}}
+    >>> symbol_table.clear()
+    """  # noqa: E501
+    name = lexer_mod.syntax_name(pattern)
+    params = [w for kind, w in pattern if kind in ("hole", "block")]
+    define_symbol(name, "macro", {"params": params, "template": template})
+    return ("syntax_def", name)
+
+
+def check_rule_set_keyword(keyword: str, lineno: int) -> None:
+    """A rule set is written with ``def-syntax`` and/or ``syntax-rule`` that
+    defines a single rule.
+
+    Raises ``ValueError`` when a rule set starts with ``syntax-rule``.
+
+    Parameters
+    ----------
+    keyword : str
+        The keyword starting the rule set, ``"def-syntax"`` or
+        ``"syntax-rule"``.
+    lineno : int
+        Line of the keyword, for the error message.
+
+    Examples
+    --------
+    >>> from physika.parser import check_rule_set_keyword
+    >>> check_rule_set_keyword("def-syntax", 1)
+    """  # noqa: E501
+    if keyword == "syntax-rule":
+        # not SyntaxError, which PLY takes for a parse error to recover from
+        raise ValueError(
+            f"Line {lineno}: syntax-rule defines one rule, name({{x}}): "
+            "template; write a rule set as def-syntax name: with a "
+            "syntax-rules: block")
+
+
+def p_statement_syntax_call(p):
+    """statement : DEF_SYNTAX ID LPAREN syntax_holes RPAREN COLON NEWLINE INDENT syntax_template DEDENT
+                 | DEF_SYNTAX ID LPAREN RPAREN COLON NEWLINE INDENT syntax_template DEDENT"""  # noqa: E501
+    # Call shaped macro. Defining the name again adds a rule, rules are
+    # tried in order (Racket's syntax-rules), and a last {x}... hole takes
+    # the rest of the arguments
+    # Example:
+    #   def-syntax twice({f}, {x}):
+    #       {f}({f}({x}))
+    #   def-syntax zeros():
+    #       0.0
+    #   def-syntax zeros({n}, {m}...):
+    #       for i : ℕ({n}) → zeros({m}...)
+    holes = p[4] if len(p) == 11 else []
+    template = p[9] if len(p) == 11 else p[8]
+    add_macro_rule(p[2], holes, template)
+    p[0] = ("syntax_def", p[2])
+
+
+def p_statement_syntax_rules(p):
+    """statement : DEF_SYNTAX ID COLON NEWLINE INDENT SYNTAX_RULES COLON NEWLINE INDENT syntax_rules DEDENT DEDENT"""  # noqa: E501
+    # Rule set, like Racket's (define-syntax zeros (syntax-rules () ...)):
+    # def-syntax binds the name, syntax-rules builds the macro from rules
+    # tried in order
+    # Example:
+    #   def-syntax zeros:
+    #       syntax-rules:
+    #           () → 0.0
+    #           ({n}, {m}...) → for k : ℕ({n}) → zeros({m}...)
+    check_rule_set_keyword(p[1], p.lineno(1))
+    for holes, template in p[10]:
+        add_macro_rule(p[2], holes, template)
+    p[0] = ("syntax_def", p[2])
+
+
+def p_syntax_rules(p):
+    """syntax_rules : syntax_rule
+                    | syntax_rules syntax_rule"""
+    p[0] = [p[1]] if len(p) == 2 else p[1] + [p[2]]
+
+
+def p_syntax_rule(p):
+    """syntax_rule : LPAREN RPAREN ARROW func_expr NEWLINE
+                   | LPAREN syntax_holes RPAREN ARROW func_expr NEWLINE"""
+    # One rule, (holes) → template
+    # Returns:
+    #   (holes, template)
+    p[0] = ([], p[4]) if len(p) == 6 else (p[2], p[5])
+
+
+def add_macro_rule(name: str, holes: list, template) -> None:
+    """Define the call shaped macro ``name``, or add a rule to it.
+
+    ``holes`` are hole names, the last one may be ``("rest", name)``.
+
+    Examples
+    --------
+    >>> symbol_table.clear()
+    >>> add_macro_rule("zeros", [], ("num", 0.0))
+    >>> add_macro_rule("zeros", ["n", ("rest", "m")], ("var", "n"))
+    >>> [(r["params"], r["rest"]) for r in symbol_table["zeros"]["value"]["clauses"]]
+    [([], None), (['n'], 'm')]
+    >>> symbol_table.clear()
+    """  # noqa: E501
+    rest = holes[-1][1] if holes and isinstance(holes[-1], tuple) else None
+    params = holes[:-1] if rest is not None else holes
+    if any(isinstance(h, tuple) for h in params):
+        raise NameError(f"Macro '{name}': only its last hole can take the "
+                        "rest of the arguments ({x}...)")
+    rule = {"params": params, "rest": rest, "template": template}
+    old = symbol_table.get(name)
+    if old is not None and old["type"] == "macro" and \
+            "rest" in old["value"]:
+        old["value"].setdefault("clauses", [dict(old["value"])])
+        old["value"]["clauses"].append(rule)
+        return
+    define_symbol(name, "macro", rule)
+
+
+def p_syntax_template(p):
+    """syntax_template : func_expr NEWLINE
+                       | RETURN func_expr NEWLINE"""
+    # Expression macro, its body is one expression
+    p[0] = p[1] if len(p) == 3 else p[2]
+
+
+def p_syntax_template_stmts(p):
+    """syntax_template : syntax_stmts"""
+    # Statement macro, a list of statements used on its own line
+    # Example:
+    #   def-syntax swap({x}, {y}):
+    #       tmp = {x}
+    #       {x} = {y}
+    #       {y} = tmp
+    p[0] = p[1]
+
+
+def p_syntax_stmts_single(p):
+    """syntax_stmts : syntax_stmt"""
+    # First statement of a statement macro
+    p[0] = [p[1]]
+
+
+def p_syntax_stmts_multi(p):
+    """syntax_stmts : syntax_stmts syntax_stmt"""
+    # Each further statement
+    p[0] = p[1] + [p[2]]
+
+
+def p_syntax_stmt_assign(p):
+    """syntax_stmt : ID EQUALS func_expr NEWLINE"""
+    # Assignment in a template: tmp = {x}
+    p[0] = ("macro_assign", p[1], p[3])
+
+
+def p_syntax_stmt_hole_assign(p):
+    """syntax_stmt : LBRACE ID RBRACE EQUALS func_expr NEWLINE"""
+    # Assigning to the caller's variable passed in a hole
+    p[0] = ("macro_assign", ("hole", p[2]), p[5])
+
+
+def p_syntax_stmt_decl(p):
+    """syntax_stmt : ID COLON type_spec EQUALS func_expr NEWLINE"""
+    # Declaration in a template: running : ℝ = 1.0
+    p[0] = ("macro_decl", p[1], p[3], p[5])
+
+
+def p_syntax_stmt_for(p):
+    """syntax_stmt : FOR ID COLON TYPE LPAREN func_expr RPAREN COLON NEWLINE INDENT syntax_stmts DEDENT"""  # noqa: E501
+    # For loop in a template: for k : ℕ(1000):
+    p[0] = ("macro_for", p[2], p[6], p[11])
+
+
+def p_syntax_stmt_if(p):
+    """syntax_stmt : IF syntax_cond COLON NEWLINE INDENT syntax_stmts DEDENT"""
+    # If in a template, no else
+    p[0] = ("macro_if", p[2], p[6], [])
+
+
+def p_syntax_stmt_if_else(p):
+    """syntax_stmt : IF syntax_cond COLON NEWLINE INDENT syntax_stmts DEDENT ELSE COLON NEWLINE INDENT syntax_stmts DEDENT"""  # noqa: E501
+    # If with else in a template
+    p[0] = ("macro_if", p[2], p[6], p[12])
+
+
+def p_syntax_cond(p):
+    """syntax_cond : condition"""
+    # Condition written in the template: running > 0.0
+    p[0] = p[1]
+
+
+def p_syntax_cond_hole(p):
+    """syntax_cond : LBRACE ID RBRACE"""
+    # Condition passed by the caller: if {cond}:
+    p[0] = ("hole", p[2])
+
+
+def p_syntax_stmt_splice(p):
+    """syntax_stmt : LBRACE ID RBRACE ELLIPSIS NEWLINE"""
+    # The caller's block, spliced in: {body}...
+    p[0] = ("macro_splice", p[2])
+
+
+def p_syntax_stmt_param(p):
+    """syntax_stmt : ID COLON NEWLINE INDENT syntax_stmts DEDENT"""
+    # What a word means inside the caller's block, like Racket's
+    # syntax-parameterize
+    # Example:
+    #   break:
+    #       running = 0.0
+    p[0] = ("macro_param", p[1], p[5])
+
+
+def p_statement_macro_block(p):
+    """statement : MACRO_BLOCK LPAREN macro_args RPAREN COLON NEWLINE INDENT for_body DEDENT"""  # noqa: E501
+    # Use of a macro taking a block, the lexer rewrites while x < 3.0: as
+    # while(x < 3.0):
+    # Returns:
+    #   ("macro_block", name, args + [block], lineno)
+    p[0] = ("macro_block", p[1], p[3] + [p[8]], p.lineno(1))
+
+
+def p_for_statement_macro_block(p):
+    """for_statement : MACRO_BLOCK LPAREN macro_args RPAREN COLON NEWLINE INDENT for_body DEDENT"""  # noqa: E501
+    # A block macro inside a top level for loop's body
+    p[0] = ("for_macro_block", p[1], p[3] + [p[8]], p.lineno(1))
+
+
+def p_func_body_stmt_macro_block(p):
+    """func_body_stmt : MACRO_BLOCK LPAREN macro_args RPAREN COLON NEWLINE INDENT func_loop_body DEDENT"""  # noqa: E501
+    # A block macro in a function body (while), its block a loop body
+    p[0] = ("body_macro_block", p[1], p[3] + [p[8]])
+
+
+def p_func_loop_stmt_macro_block(p):
+    """func_loop_stmt : MACRO_BLOCK LPAREN macro_args RPAREN COLON NEWLINE INDENT func_loop_body DEDENT"""  # noqa: E501
+    # A block macro inside a loop in a function body
+    p[0] = ("loop_macro_block", p[1], p[3] + [p[8]])
+
+
+def p_func_loop_stmt_word(p):
+    """func_loop_stmt : ID NEWLINE"""
+    # A word alone in a function's loop body (break)
+    p[0] = ("for_word", p[1])
+
+
+def p_macro_args_empty(p):
+    """macro_args : """
+    # Block macro use with no arguments
+    p[0] = []
+
+
+def p_macro_args_single(p):
+    """macro_args : macro_arg"""
+    # First argument of a block macro use
+    p[0] = [p[1]]
+
+
+def p_macro_args_multi(p):
+    """macro_args : macro_args COMMA macro_arg"""
+    # Each further argument
+    p[0] = p[1] + [p[3]]
+
+
+def p_macro_arg(p):
+    """macro_arg : func_expr
+                 | condition"""
+    # An argument, an expression or a condition (x < 3.0)
+    p[0] = p[1]
+
+
+def p_for_statement_word(p):
+    """for_statement : ID NEWLINE"""
+    # A word alone, given a meaning by an enclosing block macro (break)
+    p[0] = ("for_word", p[1])
+
+
+def p_syntax_holes_single(p):
+    """syntax_holes : LBRACE ID RBRACE"""
+    # First hole of a call shaped macro: {f}
+    p[0] = [p[2]]
+
+
+def p_syntax_holes_multi(p):
+    """syntax_holes : syntax_holes COMMA LBRACE ID RBRACE"""
+    # Each further hole: , {x}
+    p[0] = p[1] + [p[4]]
+
+
+def p_syntax_holes_rest(p):
+    """syntax_holes : LBRACE ID RBRACE ELLIPSIS
+                    | syntax_holes COMMA LBRACE ID RBRACE ELLIPSIS"""
+    # A last hole taking the rest of the arguments: {m}...
+    if len(p) == 5:
+        p[0] = [("rest", p[2])]
+    else:
+        p[0] = p[1] + [("rest", p[4])]
+
+
+def p_factor_hole(p):
+    """factor      : LBRACE ID RBRACE
+       func_factor : LBRACE ID RBRACE"""
+    # Macro hole, filled in by expand_macros
+    p[0] = ("hole", p[2])
+
+
+def p_factor_hole_for(p):
+    """factor      : FOR LBRACE ID RBRACE COLON TYPE LPAREN func_expr RPAREN ARROW func_expr
+       func_factor : FOR LBRACE ID RBRACE COLON TYPE LPAREN func_expr RPAREN ARROW func_expr"""  # noqa: E501
+    # Loop variable given by the macro caller: for {i} : ℕ({n}) → {body}
+    p[0] = ("for_expr", ("hole", p[3]), p[8], p[11])
+
+
+def p_factor_hole_index(p):
+    """factor      : LBRACE ID RBRACE LBRACKET multi_index_list RBRACKET
+       func_factor : LBRACE ID RBRACE LBRACKET multi_index_list RBRACKET"""
+    # Indexing a macro hole: {A}[0], {A}[k, j]
+    items = p[5]
+    if len(items) == 1 and items[0][0] == "index_item":
+        p[0] = ("index", ("hole", p[2]), items[0][1])
+    else:
+        p[0] = ("indexN", ("hole", p[2]), items)
+
+
+def p_factor_hole_call(p):
+    """factor      : LBRACE ID RBRACE LPAREN func_args RPAREN
+       func_factor : LBRACE ID RBRACE LPAREN func_args RPAREN"""
+    # Calling a macro hole: {f}(x)
+    p[0] = ("call", ("hole", p[2]), p[5])
 
 
 def p_func_body_stmts_single(p):
@@ -698,7 +1088,7 @@ def p_statement_function_with_loop(p):
         "body": final_expr
     }
 
-    symbol_table[name] = {"type": "function", "value": func_def}
+    define_symbol(name, "function", func_def)
     p[0] = ("func_def", name)
 
 
@@ -1367,6 +1757,15 @@ def p_func_args_single(p):
 def p_func_args_multi(p):
     """func_args : func_expr COMMA func_args"""
     p[0] = [p[1]] + p[3]
+
+
+def p_func_args_splice(p):
+    """func_args : LBRACE ID RBRACE ELLIPSIS
+                 | LBRACE ID RBRACE ELLIPSIS COMMA func_args"""
+    # In a macro template, the arguments a {m}... hole took
+    # Example:
+    #   zeros({m}...)
+    p[0] = [("arg_splice", p[2])] + (p[6] if len(p) == 7 else [])
 
 
 def p_expr_plus(p):

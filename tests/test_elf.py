@@ -24,6 +24,20 @@ def get_physika_module(mod: str = 'physika.lexer'):
     return sys.modules[mod]
 
 
+def restore_lexer_after_test(monkeypatch, mod) -> None:
+    """
+    Undo, after the test, what ``add_lexer_rules`` changes on
+    ``physika.lexer``: its reserved words, its tokens and the token set of
+    its PLY lexer. Otherwise a keyword added by a test (``while``) stays a
+    keyword for every later test.
+    """
+    inner = mod.lexer.lexer
+    monkeypatch.setattr(mod, "reserved", dict(mod.reserved))
+    monkeypatch.setattr(mod, "tokens", mod.tokens)
+    monkeypatch.setattr(inner, "lextokens", inner.lextokens)
+    monkeypatch.setattr(inner, "lextokens_all", inner.lextokens_all)
+
+
 def decode_dim(s: str) -> int:
     """
     Helper function to decode a string of unicode superscript
@@ -374,12 +388,13 @@ class TestFeatureRegistry:
         assert "while_loop" in reg.forward_dispatch
         assert "superindex" not in reg.forward_dispatch
 
-    def test_add_lexer_rules(self):
+    def test_add_lexer_rules(self, monkeypatch):
         """
         Test add_lexer_rules merges reserved keywords and token names into
         physika.lexer.
         """
         mod = get_physika_module('physika.lexer')
+        restore_lexer_after_test(monkeypatch, mod)
         reg = FeatureRegistry()
         reg.register(WhileLoopFeature())
 
@@ -391,17 +406,18 @@ class TestFeatureRegistry:
         # existing tokens preserved
         assert "ID" in mod.tokens
 
-    def test_add_lexer_rules_no_duplicates(self):
+    def test_add_lexer_rules_no_duplicates(self, monkeypatch):
         """Test add_lexer_rules does not add duplicate token names."""
         reg = FeatureRegistry()
         reg.register(WhileLoopFeature())
         mod = get_physika_module('physika.lexer')
-        assert mod.tokens.count("WHILE") == 1
+        restore_lexer_after_test(monkeypatch, mod)
+        assert "WHILE" not in mod.tokens
 
         for _ in range(10):
             reg.add_lexer_rules(mod)
             assert mod.tokens.count(
-                "WHILE") == 1  # WHILE already present in module tokens
+                "WHILE") == 1  # added once, never duplicated
 
     def test_add_lexer_rules_token_funcs(self):
         """
