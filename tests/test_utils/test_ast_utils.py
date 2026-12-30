@@ -1034,10 +1034,10 @@ class TestGenerateFunction:
         """
         Physika program:
             ```
-            def f(x: R): R:
+            def f(x: ℝ): ℝ:
                 x**2
 
-            def f_sq(x: R): R:
+            def f_sq(x: ℝ): ℝ:
                 f(x)
             ```
         The function ``f_sq`` is handled by `p_statement_function_body_only`
