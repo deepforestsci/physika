@@ -303,6 +303,36 @@ class TestEmitMethod:
         for line in lines[3:]:
             assert "this" not in line
 
+    def test_implicit_return_of_function_call(self):
+        """
+        method with implicit return.
+        e.g:
+            def f_sq(x: ℝ) : ℝ:
+                f(x)
+        """
+        method = make_method(body=None)
+        method["name"] = "f_sq"
+        method["params"] = [("x", "ℝ")]
+        method["return_type"] = "ℝ"
+        method["statements"] = [("body_call", "f", [("var", "x")])]
+
+        lines = emit_method(method, [], [], ast_to_torch_expr, True)
+
+        assert lines[1] == "    def f_sq(self, x):"
+        assert lines[-1] == "        return f(x)"
+
+    def test_void_method_call_is_not_returned(self):
+        """
+        A method without a return type does not return its trailing call.
+        """
+        method = make_method(body=None)
+        method["return_type"] = None
+        method["statements"] = [("body_call", "f", [("var", "x")])]
+
+        lines = emit_method(method, [], [], ast_to_torch_expr, True)
+
+        assert lines[-1] == "        f(x)"
+
 
 class TestGenerateClass:
     """
@@ -350,7 +380,7 @@ class TestMakeParserRules:
         assert isinstance(make_parser_rules(), list)
 
         # Exactly 25 grammar rules
-        assert len(make_parser_rules()) == 25
+        assert len(make_parser_rules()) == 26
 
         # every item should be a callable p_ functino
         for rule in make_parser_rules():

@@ -17,7 +17,7 @@ obj_example_class.class_method()
 class ScalarClass:
     x: ℝ
     def return_member_variable(): ℝ:
-        return this.x
+        this.x
 
 
 obj_scalar_class: ScalarClass = ScalarClass(3.0)
@@ -30,22 +30,22 @@ class Vec:
     x : ℝ
     y : ℝ
     def dot(other : Vec) : ℝ:
-        return this.x * other.x + this.y * other.y
+        this.x * other.x + this.y * other.y
     def scale(s : ℝ) : Vec:
-        return Vec(this.x * s, this.y * s)
+        Vec(this.x * s, this.y * s)
     def norm_sq() : ℝ:
-        return this.x * this.x + this.y * this.y
+        this.x * this.x + this.y * this.y
 
 class Particle2d:
     pos, vel : ℝ[2]
     mass : ℝ
     def kinetic_energy() : ℝ:
-        return 0.5 * this.mass * sum(this.vel * this.vel)
+        0.5 * this.mass * sum(this.vel * this.vel)
     def step(force : ℝ[2], dt : ℝ) : Particle2d:
         acc : ℝ[2] = force * (1.0 / this.mass)
         new_vel : ℝ[2] = this.vel + acc * dt
         new_pos : ℝ[2] = this.pos + this.vel * dt
-        return Particle2d(new_pos, new_vel, this.mass)
+        Particle2d(new_pos, new_vel, this.mass)
 
 # Vec
 a: Vec = Vec(3.0, 4.0)

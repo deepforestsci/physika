@@ -27,6 +27,7 @@ from physika.utils.ast_utils import (
     _infer_range,
     _lhs_var_name,
     generate_statement,
+    generate_function,
     dim_var_preamble,
     introduced_dims,
 )
@@ -1020,6 +1021,38 @@ class TestGenerateStatement:
         assert generate_statement(node,
                                   set(),
                                   solve_bindings={"z": ("num", 1)}) is None
+
+
+class TestGenerateFunction:
+    """
+    Test suite for ``generate_function`` function that generates a
+    PyTorch code for function.
+    """
+
+    def test_implicit_return(self):
+        # Test for implicit return
+        """
+        Physika program:
+            ```
+            def f(x: ℝ): ℝ:
+                x**2
+
+            def f_sq(x: ℝ): ℝ:
+                f(x)
+            ```
+        The function ``f_sq`` is handled by `p_statement_function_body_only`
+        with body=None, `generate_function` adds implicit return when last stmt
+        is function call.
+        """
+        func_def = {
+            "params": [("x", "ℝ")],
+            "return_type": "ℝ",
+            "body": None,
+            "has_loop": False,
+            "statements": [("body_call", "f", [("var", "x")])],
+        }
+        assert generate_function("f_sq",
+                                 func_def) == "def f_sq(x):\n    return f(x)"
 
 
 class TestImplicitReturn:
