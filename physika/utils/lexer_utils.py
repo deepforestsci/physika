@@ -1,8 +1,15 @@
 from typing import Any
+import unicodedata
 
 POWERS = {
     "²": ("_sq", 2),
 }
+
+# same as SUB (lexer.py) but as list of numbers
+_SUB_CODEPOINTS = [
+    *range(0x2080, 0x208A), *range(0x2090, 0x209D), *range(0x1D62, 0x1D66),
+    0x2C7C
+]
 
 _MANGLE = {
     "\u2202": "partial_",
@@ -10,6 +17,10 @@ _MANGLE = {
     **{
         char: suffix
         for char, (suffix, _) in POWERS.items()
+    },
+    **{
+        chr(c): "_" + unicodedata.normalize("NFKC", chr(c))
+        for c in _SUB_CODEPOINTS
     },
 }
 
