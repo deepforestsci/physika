@@ -72,6 +72,7 @@ Tutorials
    :caption: Materials Science
 
    allen_cahn
+   kobayashi
 
 .. toctree::
    :maxdepth: 1
