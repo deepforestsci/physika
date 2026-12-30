@@ -1,0 +1,76 @@
+# Reaction paths and barriers with MACE: joins neb.phyk, fire.phyk and mace.phyk the way run_neb
+# of dcmat_neb_utils.py does. See neb_demo.phyk.
+#
+#   r:    ℝ[m, n, 3] positions of n atoms in m images, both ends included, Å
+#   free: ℝ[n] 1 for atoms that move, 0 for fixed ones
+#   old:  1 for the NEB method of the ASE that dcmat pins, 0 for ASE 3.27.1 and newer; see neb.phyk
+
+from fire import fire_step
+from neb import band_force, neb_forces, idpp_interpolate
+from mace import mace_energy
+
+# Fills in the energy E and forces F of every image.
+def band_energies(r: ℝ[m, n, 3], F: ℝ[m, n, 3], E: ℝ[m], z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], free: ℝ[n]): ℝ:
+    for b: ℕ(len(r)):
+        x = detach_grad(r[b] * 1.0)
+        e = mace_energy(x, z, cell, pbc)
+        g = detach(grad(e, x))
+        E[b] = detach(e)
+        for p: ℕ(len(z)):
+            F[b, p] = 0.0 - free[p] * g[p]
+    return 0.0
+
+# FIRE until no force exceeds fmax, on a band or, with m = 1, on a single structure. In place;
+# returns the energies.
+def relax(r: ℝ[m, n, 3], z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], free: ℝ[n], fmax: ℝ, steps: ℝ, old: ℝ): ℝ[m]:
+    st: ℝ[3] = [0.1, 0.1, 0.0 - 1.0]
+    v: ℝ[m, n, 3] = 0.0 * r
+    F: ℝ[m, n, 3] = 0.0 * r
+    E: ℝ[m] = zeros(len(r))
+    m: ℝ = len(r)
+    f = fmax
+    band_energies(r, F, E, z, cell, pbc, free)
+    for s: ℕ(steps):
+        if f >= fmax:
+            if m > 1.5:
+                neb_forces(r, F, E, old)
+            f = band_force(F)
+            if f >= fmax:
+                fire_step(r, v, F, st)
+                band_energies(r, F, E, z, cell, pbc, free)
+    return E
+
+# One leg: relaxes both ends r[0] and r[m - 1], fills the images between them and relaxes the
+# band. Returns the energies relative to the first image, kcal/mol.
+def run_leg(r: ℝ[m, n, 3], z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], free: ℝ[n], steps: ℝ, fmax: ℝ, old: ℝ): ℝ[m]:
+    m = len(r)
+    relax(r[0:1], z, cell, pbc, free, 0.05, steps, old)
+    relax(r[m - 1:m], z, cell, pbc, free, 0.05, steps, old)
+    idpp_interpolate(r, free, old)
+    E = relax(r, z, cell, pbc, free, fmax, steps, old)
+    return (E - E[0]) * 23.06
+
+# The path from start over mid to end with half images per leg, dcmat's n_max_images / 2 (it uses
+# 50, with 50 steps and fmax 0.1). Saves it to the ASE trajectory tag.traj and returns the
+# energies of run_leg, one column per leg.
+def run_neb(tag: string, start: ℝ[n, 3], mid: ℝ[n, 3], end: ℝ[n, 3], z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], free: ℝ[n], half: ℝ, steps: ℝ, fmax: ℝ, old: ℝ): ℝ[w, 2]:
+    r = zeros(half + 1, len(z), 3)
+    out = zeros(half + 1, 2)
+    r[0] = start
+    r[half] = mid
+    ase = __import__("ase.io")
+    traj = ase.io.Trajectory(tag + ".traj", "w")
+    atoms = ase.Atoms(z.cpu().numpy(), start.cpu().numpy())
+    atoms.set_cell(cell.cpu().numpy())
+    atoms.set_pbc(pbc.cpu().numpy())
+    for leg: ℕ(2):
+        out[:, leg] = run_leg(r, z, cell, pbc, free, steps, fmax, old)
+        for b: ℕ(half + leg):
+            x = r[b]
+            atoms.set_positions(x.cpu().numpy())
+            traj.write(atoms)
+        k = leg * 1.0
+        if k < 0.5:
+            r[0] = r[half]
+            r[half] = end
+    return out

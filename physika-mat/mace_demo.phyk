@@ -1,0 +1,26 @@
+# Relaxes a silicon cell with one germanium and one carbon atom: MACE forces, FIRE steps.
+#
+#   CUDA_VISIBLE_DEVICES= physika mace_demo.phyk
+
+from mace import mace_energy, mace_forces
+from fire import fire_step, max_force
+
+def relax(r: ℝ[n, 3], z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], fmax: ℝ, steps: ℝ): ℝ[w]:
+    st: ℝ[3] = [0.1, 0.1, 0.0 - 1.0]
+    v: ℝ[n, 3] = 0.0 * r
+    E: ℝ[w] = zeros(steps)
+    for s: ℕ(steps):
+        E[s] = mace_energy(r, z, cell, pbc)
+        F = mace_forces(r, z, cell, pbc)
+        if max_force(F) >= fmax:
+            fire_step(r, v, F, st)
+    return E
+
+r: ℝ[8, 3] = [[0.0, 0.0, 0.0], [0.0, 2.715, 2.715], [2.715, 0.0, 2.715], [2.715, 2.715, 0.0], [1.3575, 1.3575, 1.3575], [1.3575, 4.0725, 4.0725], [4.0725, 1.3575, 4.0725], [4.0725, 4.0725, 1.3575]]
+z: ℝ[8] = [32.0, 14.0, 14.0, 14.0, 6.0, 14.0, 14.0, 14.0]
+cell: ℝ[3, 3] = [[5.43, 0.0, 0.0], [0.0, 5.43, 0.0], [0.0, 0.0, 5.43]]
+pbc: ℝ[3] = [1.0, 1.0, 1.0]
+
+# Energy in eV before every step, then the relaxed positions.
+relax(r, z, cell, pbc, 0.05, 30.0)
+r

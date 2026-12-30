@@ -1,0 +1,146 @@
+# Nudged elastic band: the easiest path between two structures and its energy barrier.
+# Physika twin of ase.mep.NEB without climbing image, the way dcmat_neb_utils.py uses it: an
+# IDPP starting path (Smidstrup et al., J. Chem. Phys. 140, 214106 (2014)), then FIRE. The
+# caller supplies the energy E and forces F of every image:
+#
+#   idpp_interpolate(r, free, old)
+#   for s: ℕ(steps):
+#       fill E and F from r
+#       neb_forces(r, F, E, old)
+#       if band_force(F) >= fmax:
+#           fire_step(r, v, F, st)
+#
+# and the barrier is max(E) - E[0]. No minimum-image convention: between neighbouring images
+# no atom may cross half a periodic cell.
+#
+#   r, F: ℝ[m, n, 3] positions Å and forces eV/Å of n atoms in m images, both ends included
+#   E:    ℝ[m] energies, eV
+#   free: ℝ[n] 1 for atoms that move, 0 for fixed ones; the caller sets the F of those to 0
+#   old:  1 for the method 'aseneb', default up to ASE 3.27.0 (dcmat pins 3.24.0);
+#         0 for 'improvedtangent', default since, Henkelman & Jonsson, JCP 113, 9978 (2000)
+
+from fire import max_force
+
+# Largest force on any atom of any image.
+def band_force(F: ℝ[m, n, 3]): ℝ:
+    f: ℝ = 0.0
+    for b: ℕ(len(F)):
+        g = max_force(F[b])
+        if g > f:
+            f = g
+    return f
+
+# Turns the true forces F into NEB forces: across the path the true force, along it only
+# springs of 0.1 eV/Å². The ends get none.
+#
+#   t1, t2: steps from the previous and to the next image; t: unit tangent
+#   top:    highest image between the ends
+def neb_forces(r: ℝ[m, n, 3], F: ℝ[m, n, 3], E: ℝ[m], old: ℝ): ℝ:
+    m: ℝ = len(E)
+    top: ℝ = 1.0
+    q = r * 1.0
+    G = F * 1.0
+    for b: ℕ(m - 2):
+        if E[b + 1] >= E[top]:
+            top = b + 1.0
+    for b: ℕ(m - 2):
+        j = b + 1
+        t1 = q[j] - q[j - 1]
+        t2 = q[j + 1] - q[j]
+        up = E[j + 1] - E[j]
+        dn = E[j] - E[j - 1]
+        c1 = 1.0
+        c2 = 1.0
+        if old > 0.5:
+            if j < top:
+                c1 = 0.0
+            if j > top:
+                c2 = 0.0
+        else:
+            if up * dn > 0.0:
+                if up > 0.0:
+                    c1 = 0.0
+                else:
+                    c2 = 0.0
+            else:
+                # At a peak or dip both steps count, the one to the higher neighbour by the larger
+                # energy difference.
+                c1 = abs(dn)
+                c2 = abs(up)
+                if (c2 - c1) * (up + dn) < 0.0:
+                    c1 = abs(up)
+                    c2 = abs(dn)
+        t = c1 * t1 + c2 * t2
+        d = sqrt(sum(t * t))
+        if d > 0.0:
+            t = t / d
+        s = sqrt(sum(t2 * t2)) - sqrt(sum(t1 * t1))
+        if old > 0.5:
+            s = sum((t2 - t1) * t)
+        F[j] = G[j] + (0.1 * s - sum(G[j] * t)) * t
+    F[0] = 0.0 * G[0]
+    F[m - 1] = 0.0 * G[0]
+    return top
+
+# Vectors from atom p of structure x to every atom.
+def offsets(x: ℝ[n, 3], p: ℝ): ℝ[n, 3]:
+    one: ℝ[n, 1] = exp(zeros(len(x), 1))
+    y = x[p] * 1.0
+    return x * 1.0 - one @ [y]
+
+# Lengths of those vectors, as a column. 1 for p itself, to divide by.
+def lengths(D: ℝ[n, 3], p: ℝ): ℝ[n, 1]:
+    c: ℝ[3, 1] = [[1.0], [1.0], [1.0]]
+    q: ℝ[n, 1] = (D * D) @ c
+    q[p, 0] = 1.0
+    return q ** 0.5
+
+# Fills r between its two ends: a straight line, then at most 100 steps of ASE's MDMin towards
+# images whose pair distances change evenly, which keeps atoms from meeting on the way.
+# Returns the number of steps.
+#
+#   g: distances from atom p less their targets
+#   v: velocities, kept only along the force and dropped when they point uphill
+def idpp_interpolate(r: ℝ[m, n, 3], free: ℝ[n], old: ℝ): ℝ:
+    m: ℝ = len(r)
+    n: ℝ = len(r[0])
+    v: ℝ[m, n, 3] = zeros(m, n, 3)
+    F: ℝ[m, n, 3] = zeros(m, n, 3)
+    E: ℝ[m] = zeros(m)
+    c: ℝ[1, 3] = [[1.0, 1.0, 1.0]]
+    f: ℝ = 1.0
+    k: ℝ = 0.0
+    for b: ℕ(m - 2):
+        r[b + 1] = r[0] + (b + 1.0) / (m - 1.0) * (r[m - 1] - r[0])
+    for s: ℕ(100):
+        if f >= 0.1:
+            F = 0.0 * F
+            E = 0.0 * E
+            for p: ℕ(n):
+                d0 = lengths(offsets(r[0], p), p)
+                d1 = lengths(offsets(r[m - 1], p), p)
+                for b: ℕ(m - 2):
+                    D = offsets(r[b + 1], p)
+                    d = lengths(D, p)
+                    g = d - d0 - (b + 1.0) / (m - 1.0) * (d1 - d0)
+                    E[b + 1] = E[b + 1] + 0.5 * sum(g * g / d ** 4.0)
+                    F[b + 1] = F[b + 1] - 2.0 * ((g * (1.0 - 2.0 * g / d) / d ** 5.0) @ c) * D
+            for p: ℕ(n):
+                F[:, p] = free[p] * F[:, p]
+            neb_forces(r, F, E, old)
+            f = band_force(F)
+        if f >= 0.1:
+            if k > 0.5:
+                v = v + 0.1 * F
+                a = sum(v * F) / sum(F * F)
+                if a < 0.0:
+                    a = 0.0
+                v = a * F
+            v = v + 0.1 * F
+            h = 0.2 / (0.000001 + 0.2 * band_force(v))
+            if h > 1.0:
+                h = 1.0
+            for b: ℕ(m):
+                r[b] = r[b] + h * 0.2 * v[b]
+            k = k + 1.0
+    return k

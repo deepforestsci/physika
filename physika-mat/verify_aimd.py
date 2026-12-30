@@ -20,7 +20,7 @@ import numpy as np
 from ase import Atoms
 from ase import units
 from ase.calculators.calculator import Calculator, all_changes
-from ase.md.nose_hoover_chain import NoseHooverChainNVT
+from ase.md.nose_hoover_chain import NoseHooverChainNVT, NoseHooverChainThermostat
 
 from verify_lattice import report, run_phyk
 
@@ -46,6 +46,22 @@ KT = units.kB * TEMP_K
 DT = TIMESTEP_FS * units.fs
 TDAMP = TDAMP_FS * units.fs
 L = TLOOP * 3
+
+
+def ase_divisor(tloop=TLOOP):
+    """The divisor the installed ASE applies to each Suzuki-Yoshida sub-step.
+
+    Older ASE divides by len(FOURTH_ORDER_COEFFS) = 3 whatever tloop is; newer ASE divides
+    by tloop. The sub-steps sum to tloop/divisor times the length asked for, so record them.
+    """
+    thermostat = NoseHooverChainThermostat(NN, MASSES[:, None], TEMP_K, TDAMP, TCHAIN, tloop)
+    deltas = []
+    thermostat._integrate_nhc_loop = lambda p, delta: (deltas.append(delta), p)[1]
+    thermostat.integrate_nhc(P0.copy(), 1.0)
+    return float(round(tloop / sum(deltas)))
+
+
+ASE_NDIV = ase_divisor()
 
 IMPORTS = ("from aimd import hstep, eqi, mod3, sy_x, sy_deltas, Q_chain, S2_link, "
            "S2_down, S2_up, η_update, η_c, p_rescale, div_rows, kinetic, twoK, "
@@ -86,10 +102,10 @@ def decl(name, arr):
     return f"{name}: ℝ[{arr.shape[0]},{arr.shape[1]}] = {lit2(arr)}\n"
 
 
-def setup_block(tloop=TLOOP, ndiv=3.0, springs=None):
+def setup_block(tloop=TLOOP, ndiv=ASE_NDIV, springs=None):
     """The shared declarations every driver needs.
 
-    ndiv defaults to 3.0, reproducing ASE exactly; pass tloop for the Martyna-Tuckerman form.
+    ndiv defaults to the installed ASE's divisor; pass tloop for the Martyna-Tuckerman form.
     """
     nsub = tloop * 3
     return (
@@ -124,7 +140,7 @@ def nhc_block(indent, tloop=TLOOP):
 
 
 def md_program(nsteps, forces_call="harmonic_forces(r, anc, ks, nat)", tail="",
-               tloop=TLOOP, ndiv=3.0, springs=None):
+               tloop=TLOOP, ndiv=ASE_NDIV, springs=None):
     """A full NHC-NVT run. The T-p-x-p-T factorisation, applied from right to left."""
     return (
         IMPORTS
@@ -174,7 +190,7 @@ def check_blocks():
     wantQ = np.full(TCHAIN, KT * TDAMP**2)
     wantQ[0] *= 3 * NN
     w = 1 / (2 - 2 ** (1 / 3))
-    wantDSY = np.array([w, -(2 ** (1 / 3)) * w, w] * TLOOP) * (DT / 2) / 3
+    wantDSY = np.array([w, -(2 ** (1 / 3)) * w, w] * TLOOP) * (DT / 2) / ASE_NDIV
     wantke = 0.5 * float(np.sum(P0**2 / MASSES[:, None]))
     wantT = 2 * wantke / (3 * NN * units.kB)
 
@@ -183,7 +199,7 @@ def check_blocks():
     ok &= report(f"sy_deltas: {TLOOP} repeats of the 3 weights, ASE's divisor",
                  reldev(DSY, wantDSY) < 1e-6,
                  f"reldev {reldev(DSY, wantDSY):.2e}; sum is {np.sum(DSY)/(DT/2):.4f} x delta "
-                 f"(ASE divides by 3, not tloop — see 5.6)")
+                 f"(this ASE divides by {ASE_NDIV:g}, tloop is {TLOOP} — see 5.6)")
     ok &= report("kinetic energy", reldev(ke, wantke) < 1e-6, f"{ke:.9f} vs {wantke:.9f}")
     ok &= report("temperature from 3N dof", reldev(T, wantT) < 1e-6, f"{T:.4f} K vs {wantT:.4f} K")
     return ok
@@ -300,7 +316,7 @@ def check_bptt(nsteps):
 def check_tloop_invariance(nsteps):
     """tloop is documented as a number of sub-steps, so it must not change the physics.
 
-    ASE scales each Suzuki-Yoshida sub-step by delta/len(FOURTH_ORDER_COEFFS), which is
+    Older ASE scales each Suzuki-Yoshida sub-step by delta/len(FOURTH_ORDER_COEFFS), which is
     always delta/3, rather than by delta/tloop. Its thermostat therefore propagates for
     tloop*delta/3 and is correct only at tloop = 3. With the Martyna-Tuckerman divisor the
     trajectory stops depending on tloop, which is the whole point of the parameter.
@@ -323,13 +339,13 @@ def check_tloop_invariance(nsteps):
         f"spread across tloop={tried} is {spread_fixed:.2e}",
     )
     ok &= report(
-        "with ASE's delta/3 it is not, confirming the defect",
+        "with older ASE's delta/3 it is not, confirming the defect",
         spread_ase > 100 * max(spread_fixed, 1e-9),
         f"spread {spread_ase:.2e} vs {spread_fixed:.2e} — "
         f"{spread_ase / max(spread_fixed, 1e-12):.0f}x larger",
     )
     ok &= report(
-        "ASE's tloop=3 agrees with the corrected form, where the divisors coincide",
+        "the delta/3 form at tloop=3 agrees with the corrected form, where the divisors coincide",
         reldev(ase_like[2], fixed[2]) < 1e-6,
         f"reldev {reldev(ase_like[2], fixed[2]):.2e}",
     )

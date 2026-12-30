@@ -1,0 +1,98 @@
+# Molecular dynamics at constant temperature with MACE forces: joins aimd.phyk and mace.phyk
+# the way run_nhc_nvt_aimd of dcmat_aimd_utils.py does; see aimd_demo.phyk. Units as in aimd.phyk (Å, amu, eV; 1 fs = 0.09822694788464063).
+#
+#   r, p: ℝ[n, 3] positions and momenta, updated in place
+#   m, z: ℝ[n] masses and atomic numbers
+#   free: ℝ[n] 1 for atoms that move, 0 for fixed ones (ASE's FixAtoms)
+#   T:    temperature, K
+
+from aimd import S2_down, S2_up, Q_chain, sy_deltas, kinetic, nhc_energy
+from mace import mace_energy
+
+# Random starting momenta without drift, ASE's MaxwellBoltzmannDistribution and Stationary.
+#
+#   ξ: ℝ[n, 3] standard normal numbers
+def maxwell_boltzmann(ξ: ℝ[n, 3], m: ℝ[n], free: ℝ[n], T: ℝ): ℝ[n, 3]:
+    ξ = ξ.to(DEVICE)
+    p: ℝ[n, 3] = ξ * 1.0
+    for b: ℕ(len(m)):
+        p[b] = free[b] * sqrt(m[b] * 8.617330337217213e-05 * T) * ξ[b]
+    old = kinetic(p, m, len(m))
+    v = 0.0 * p[0]
+    for b: ℕ(len(m)):
+        v = v + p[b] / sum(m)
+    for b: ℕ(len(m)):
+        p[b] = p[b] - free[b] * m[b] * v
+    return p * sqrt(old / kinetic(p, m, len(m)))
+
+# Half a time step of the thermostat, in place on p, the chain momenta pη and coordinates η.
+def integrate_nhc(p: ℝ[n, 3], pη: ℝ[c], η: ℝ[c], m: ℝ[n], Q: ℝ[c], kT: ℝ, δs: ℝ[w]): ℝ:
+    n = len(m)
+    for a: ℕ(len(δs)):
+        δ = δs[a]
+        x = S2_down(pη, p, m, Q, kT, 3.0 * n, n, 3.0, δ / 2.0, δ / 4.0)
+        for b: ℕ(n):
+            p[b] = p[b] * exp(0.0 - δ * x[0] / Q[0])
+        y = S2_up(x, p, m, Q, kT, 3.0 * n, n, 3.0, δ / 2.0, δ / 4.0)
+        for j: ℕ(3):
+            η[j] = η[j] + δ * x[j] / Q[j]
+            pη[j] = y[j]
+    return 0.0
+
+# Runs the given number of steps of dt fs and saves every step, the start included, to the ASE
+# trajectory tag.traj in the current folder, replacing an old one. Returns a row per step, the start included: potential
+# and kinetic energy, and the conserved energy, all in eV. Chain length 3, two thermostat
+# sub-steps and 50 fs damping, as dcmat.
+#
+#   ndiv: 3 for the thermostat of older ASE (dcmat pins 3.24.0), 2 for newer; see sy_deltas.
+#
+# Copied from ASE on purpose: fixed atoms stay in place but still gain momentum from their
+# forces. It is left out of the kinetic energy, yet the thermostat counts it, so with fixed
+# atoms the temperature is not T and the conserved energy drifts.
+def run_nhc_nvt_aimd(tag: string, r: ℝ[n, 3], p: ℝ[n, 3], m: ℝ[n], z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], free: ℝ[n], T: ℝ, dt: ℝ, steps: ℝ, ndiv: ℝ): ℝ[w, 3]:
+    n = len(m)
+    h = dt * 0.09822694788464063
+    kT = 8.617330337217213e-05 * T
+    Q = Q_chain(3.0 * n, kT, 50.0 * 0.09822694788464063, 3.0)
+    δs = sy_deltas(h / 2.0, 6.0, 6.0, ndiv)
+    pη: ℝ[3] = zeros(3)
+    η: ℝ[3] = zeros(3)
+    log = zeros(steps + 1, 3)
+    shown = 0.0 * p
+    ase = __import__("ase.io")
+    ase = __import__("ase.calculators.singlepoint")
+    traj = ase.io.Trajectory(tag + ".traj", "w")
+    atoms = ase.Atoms(z.cpu().numpy(), r.cpu().numpy())
+    atoms.set_masses(m.cpu().numpy())
+    atoms.set_cell(cell.cpu().numpy())
+    atoms.set_pbc(pbc.cpu().numpy())
+    fixed = free.eq(0).nonzero()
+    atoms.set_constraint(ase.constraints.FixAtoms(fixed.flatten().cpu().numpy()))
+    F = 0.0 * r
+    for s: ℕ(steps + 1):
+        k = s * 1.0
+        if k > 0.5:
+            integrate_nhc(p, pη, η, m, Q, kT, δs)
+            for b: ℕ(n):
+                p[b] = p[b] + h / 2.0 * F[b]
+                r[b] = r[b] + free[b] * h * p[b] / m[b]
+        x = detach_grad(r * 1.0)
+        e = mace_energy(x, z, cell, pbc)
+        F = 0.0 - detach(grad(e, x))
+        if k > 0.5:
+            for b: ℕ(n):
+                p[b] = p[b] + h / 2.0 * F[b]
+            integrate_nhc(p, pη, η, m, Q, kT, δs)
+        log[s, 0] = detach(e)
+        for b: ℕ(n):
+            shown[b] = free[b] * p[b]
+        log[s, 1] = kinetic(shown, m, n)
+        atoms.set_positions(r.cpu().numpy())
+        atoms.set_momenta(shown.cpu().numpy())
+        calc = ase.calculators.singlepoint.SinglePointCalculator(atoms)
+        calc.results.__setitem__("energy", log[s, 0].item())
+        calc.results.__setitem__("forces", F.cpu().numpy())
+        atoms.calc = calc
+        traj.write(atoms)
+        log[s, 2] = log[s, 0] + log[s, 1] + nhc_energy(η, pη, Q, kT, 3.0 * n, 3.0)
+    return log

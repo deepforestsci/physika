@@ -1,0 +1,169 @@
+# Adsorption geometry of the lattice KMC: neighbour table, active sites, where a precursor or
+# an H2 lands. Port of LatticeKMC.is_site_available, ClusterAdsorptionProcess._find_embedding
+# and H2AdsorptionProcess from epitaxy_suite/lkmc.py.
+#
+# Shared parameters, everything ℝ:
+#   occ: ℝ[n]     species, 0 empty, 1 Si, 2 Ge, 3 C, 4 H, 5 Cl; "host" is 1 to 3
+#   nb:  ℝ[n, 16] neighbour ids, -1 outside the slab; slots 0-3 nearest, 4-15 second shell
+#   lay: ℝ[n]     layer of each site
+#   p:   the site asked about
+#   SP, BD: ℝ[3, 8] atom codes and ℝ[3, 8, 4] bonded atoms of each precursor, -1 padded
+
+# Neighbour table of an nx by ny by nz slab, periodic in the plane.
+#
+# ASE stacks diamond100 from the top layer, so the phase of a layer depends on nz. OFF is
+# numbered by layer in the 18-layer slab it is exported from, hence phase (l - nz + 18) mod 4.
+#
+#   OFF: ℝ[4, 16, 3] (dL, dix, djy) per layer phase and slot
+#   f:   phase of layer l
+def get_sites(nx: ℝ, ny: ℝ, nz: ℝ, OFF: ℝ[4, 16, 3]): ℝ[n, 16]:
+    nb: ℝ[n, 16] = zeros(nx * ny * nz, 16)
+    f: ℝ = 2.0
+    nb = nb - 1.0
+    for l: ℕ(nz):
+        f = f - 1.0
+        if f < -0.5:
+            f = 3.0
+    for l: ℕ(nz):
+        for s: ℕ(16):
+            z = l + OFF[f, s, 0]
+            if z > -0.5:
+                if z < nz - 0.5:
+                    for y: ℕ(ny):
+                        v = y + OFF[f, s, 2]
+                        if v < -0.5:
+                            v = v + ny
+                        if v > ny - 0.5:
+                            v = v - ny
+                        for x: ℕ(nx):
+                            u = x + OFF[f, s, 1]
+                            if u < -0.5:
+                                u = u + nx
+                            if u > nx - 0.5:
+                                u = u - nx
+                            nb[(l * ny + y) * nx + x, s] = (z * ny + v) * nx + u
+        f = f + 1.0
+        if f > 3.5:
+            f = 0.0
+    return nb
+
+# 1 if a nearest neighbour is a host atom, the anchor every adsorbate needs.
+def is_valid_site(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ): ℝ:
+    hit: ℝ = 0.0
+    for s: ℕ(4):
+        q = nb[p, s]
+        if q > -0.5:
+            if abs(occ[q] - 2.0) < 1.5:
+                hit = 1.0
+    return hit
+
+# First empty neighbour of p among slots a to b - 1, or -1.
+def first_empty(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, a: ℝ, b: ℝ): ℝ:
+    hit: ℝ = 0.0 - 1.0
+    for s: ℕ(b - a):
+        if hit < -0.5:
+            q = nb[p, a + s]
+            if q > -0.5:
+                if abs(occ[q]) < 0.5:
+                    hit = q
+    return hit
+
+# 1 if site p can take part in any event.
+#
+#   sli:  first site id that is not frozen substrate
+#   lcut: an empty site in a layer below this is a buried vacancy, active for the sweep only
+def is_site_available(occ: ℝ[n], nb: ℝ[n, 16], lay: ℝ[n], p: ℝ, sli: ℝ, lcut: ℝ): ℝ:
+    act: ℝ = 0.0
+    if p > sli - 0.5:
+        if occ[p] > 3.5:
+            act = 1.0
+        else:
+            if occ[p] > 0.5:
+                if first_empty(occ, nb, p, 0.0, 4.0) > -0.5:
+                    act = 1.0
+            else:
+                if lay[p] < lcut:
+                    act = 1.0
+                else:
+                    if is_valid_site(occ, nb, p) > 0.5:
+                        if first_empty(occ, nb, p, 0.0, 16.0) > -0.5:
+                            act = 1.0
+    return act
+
+# Where an H of the atom at p goes: an empty nearest neighbour, else an empty site next to a
+# host atom of p's shell. The reference also asks for is_valid_site, which always holds.
+# Python: the first of ClusterAdsorptionProcess._empty_candidates
+def leaf_site(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ): ℝ:
+    hit: ℝ = first_empty(occ, nb, p, 0.0, 4.0)
+    for s: ℕ(16):
+        if hit < -0.5:
+            q = nb[p, s]
+            if q > -0.5:
+                if abs(occ[q] - 2.0) < 1.5:
+                    hit = first_empty(occ, nb, q, 0.0, 4.0)
+    return hit
+
+# Put atom a of precursor m on site p, then its unplaced neighbours in bond order. On failure
+# everything placed since the call is undone, so the caller can try its next site.
+#
+#   occ: working copy, where a reserved site is -1: neither empty nor host
+def deploy(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, m: ℝ, a: ℝ, SP: ℝ[3, 8], BD: ℝ[3, 8, 4], place: ℝ[8]): ℝ:
+    old: ℝ[8] = place * 1.0
+    ok: ℝ = 1.0
+    place[a] = p
+    occ[p] = -1.0
+    for s: ℕ(4):
+        k = BD[m, a, s]
+        if k > -0.5:
+            if ok * (0.0 - place[k]) > 0.5:
+                ok = 0.0
+                if SP[m, k] > 3.5:
+                    q = leaf_site(occ, nb, p)
+                    if q > -0.5:
+                        ok = 1.0
+                        place[k] = q
+                        occ[q] = -1.0
+                else:
+                    for r: ℕ(4):
+                        q = nb[p, r]
+                        if (1.0 - ok) * (q + 1.0) > 0.5:
+                            if abs(occ[q]) < 0.5:
+                                ok = deploy(occ, nb, q, m, k, SP, BD, place)
+    if ok < 0.5:
+        for k: ℕ(8):
+            if abs(place[k] - old[k]) > 0.5:
+                occ[place[k]] = 0.0
+                place[k] = old[k]
+    return ok
+
+# 1 if precursor m fits with its atom a on the empty site p.
+#
+#   place: ℝ[8] out, site of each atom, -1 for padding and on failure
+def find_embedding(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, m: ℝ, a: ℝ, SP: ℝ[3, 8], BD: ℝ[3, 8, 4], place: ℝ[8]): ℝ:
+    for k: ℕ(8):
+        place[k] = -1.0
+    return deploy(occ * 1.0, nb, p, m, a, SP, BD, place)
+
+# First heavy atom of precursor m that can sit on p, or -1. place as in find_embedding.
+def get_start_idx(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, m: ℝ, SP: ℝ[3, 8], BD: ℝ[3, 8, 4], place: ℝ[8]): ℝ:
+    hit: ℝ = 0.0 - 1.0
+    for a: ℕ(8):
+        if hit < -0.5:
+            if abs(SP[m, a] - 2.0) < 1.5:
+                if find_embedding(occ, nb, p, m, a * 1.0, SP, BD, place) > 0.5:
+                    hit = a * 1.0
+    return hit
+
+# The site taking the second H of an H2 adsorbing at p, an active empty site: the first empty
+# valid one of the second shell, or -1. The reference's second search, through neighbours of
+# neighbours, only revisits that same shell.
+def get_second_site(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ): ℝ:
+    hit: ℝ = 0.0 - 1.0
+    for s: ℕ(12):
+        if hit < -0.5:
+            q = nb[p, 4 + s]
+            if q > -0.5:
+                if abs(occ[q]) < 0.5:
+                    if is_valid_site(occ, nb, q) > 0.5:
+                        hit = q
+    return hit

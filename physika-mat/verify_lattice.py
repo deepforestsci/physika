@@ -21,7 +21,8 @@ from ase.build import diamond100
 from ase.neighborlist import neighbor_list
 
 HERE = Path(__file__).resolve().parent
-PHYSIKA = Path("~/miniconda3/envs/pymol_env/bin/physika").expanduser()
+# The physika CLI installed next to the interpreter running this script.
+PHYSIKA = Path(sys.executable).with_name("physika")
 A_SI = 5.43
 
 VALUE_RE = re.compile(r"^(.*?) ∈ (ℝ|ℕ|ℤ)(\[[0-9, ]*\])?$")

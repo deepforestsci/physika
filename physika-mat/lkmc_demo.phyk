@@ -1,0 +1,29 @@
+# A short SiGe:C growth run on a 3x3 Si(100) surface: 550 C, 10 Torr H2, and the weights fitted
+# to Vives et al. (2022). 3x3 is the smallest surface whose neighbour shells do not wrap onto
+# themselves, and it is far too small for converged compositions. Under a minute on one core.
+#
+# Imports do not chain, so everything lkmc.phyk uses is imported here as well.
+
+from lkmc_tables import shell_offsets, mol_species, mol_bonds, mol_mass, mol_natoms, energies, comp_index, pair_class, pair_table, cluster_scores, weights_vives
+from lkmc_surface import surface_state, pair_masks
+from lkmc_rates import ads_kq, ads_rate, calculate_precursor_tooling, h2_barrier, desorption_rate, get_segregation_model
+from lkmc_adsorb import get_sites, is_site_available, find_embedding, get_start_idx, get_second_site
+from lkmc_remove import get_process_indices, get_free_surface_site_ids, find_bare_surface_target
+from lkmc import get_si_100_lattice_3d, lkmc_run
+
+# SiH4, GeH4, CH3SiH3 in mTorr
+pp: ℝ[3] = [30.0, 1.8, 0.6551]
+w: ℝ[30] = weights_vives()
+
+# 3 substrate layers in a box of 12, grown until the mean height reaches 0.6 nm, with at most
+# 300 events and no vacancy sweep (depth 1000 Å)
+physika.seed(42)
+U: ℝ[600] ~ 𝒰(0.0, 1.0, 600)
+occ: ℝ[300] = get_si_100_lattice_3d(5.0, 5.0, 12.0, 3.0)
+
+# growth nm/min, Ge %, total C %, substitutional C %, height nm, roughness nm, time s, steps,
+# interstitial C
+lkmc_run(occ, 5.0, 5.0, 12.0, 3.0, 823.15, pp, 10000.0, w, energies(), 0.6, 1000.0, U, 300.0)
+
+# Final species by site, bottom layer first: 0 empty, 1 Si, 2 Ge, 3 C, 4 H
+occ

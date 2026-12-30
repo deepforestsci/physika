@@ -1,0 +1,141 @@
+# From an empty lattice site to its adsorption energies: place the molecule, bring it into
+# contact, run hot MD until it breaks up, then follow the path with NEB. Port of
+# estimated_adsorption_ebarr of ray_surf_chem.py and its helpers in dcmat_surface_utils.py; the
+# caller supplies the random numbers. See neb_lkmc_demo.phyk.
+#
+# A structure is one row per atom, x, y, z in Å and the species code of lkmc.phyk (1 Si, 2 Ge,
+# 3 C, 4 H, 5 Cl): the fixed surface atoms first, then the molecule. The cell is always
+# 11 x 11 x 15 Å, periodic in the plane, because the 17 sites around any site span 7.68 Å.
+
+from lkmc_tables import shell_offsets, mol_species, mol_positions
+from aimd_mace import maxwell_boltzmann, run_nhc_nvt_aimd
+from neb_mace import run_neb
+from neb_lkmc import calculate_lkmc_barriers
+
+# Entry of a per-species table for every atom.
+def lookup(table: ℝ[6], A: ℝ[n, 4]): ℝ[n]:
+    s = A[:, 3]
+    return table.index_select(0, s.long())
+
+# Distances between the atoms of A and those of B, to the nearest periodic image.
+def distances(A: ℝ[a, 4], B: ℝ[b, 4]): ℝ[a, b]:
+    L: ℝ[3] = [11.0, 11.0, 1.0e9]
+    x = A[:, 0:3]
+    y = B[:, 0:3]
+    D = x.reshape(-1, 1, 3) - y.reshape(1, -1, 3)
+    k = D / L
+    D = D - L * k.round()
+    return D.norm(2, 2)
+
+# The atoms around the empty site p of an nx by ny by nz lattice. The site is at 3.8396, 3.8396,
+# 2.715. In the plane each neighbour layer is centred on it, so offsets count from their mean.
+def get_surface(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, nx: ℝ, ny: ℝ, nz: ℝ): ℝ[a, 4]:
+    math = __import__("math")
+    O: ℝ[4, 16, 3] = shell_offsets()
+    A: ℝ[16, 4] = zeros(16, 4)
+    k = math.floor(p / (nx * ny)) + 18.0 - nz
+    V = O[k - 4.0 * math.floor(k / 4.0)]
+    for s: ℕ(16):
+        same = V[:, 0].eq(V[s, 0])
+        layer = V.index_select(0, same.nonzero().flatten())
+        c = layer.mean(0)
+        A[s, 0] = 3.8395898 * (1.0 + V[s, 1] - c[1])
+        A[s, 1] = 3.8395898 * (1.0 + V[s, 2] - c[2])
+        A[s, 2] = 2.715 + 1.3575 * V[s, 0]
+        if nb[p, s] > -0.5:
+            A[s, 3] = occ[nb[p, s]]
+    filled = A[:, 3].nonzero()
+    return A.index_select(0, filled.flatten())
+
+# Surface A with precursor m 7 Å above the site, turned about a random axis, then all centred in
+# the plane.
+#
+#   u: ℝ[4] uniform on 0 to 1: the axis, and the angle as a fraction of 180 degrees
+def get_system(A: ℝ[a, 4], m: ℝ, u: ℝ[4]): ℝ[n, 4]:
+    X: ℝ[3, 8, 3] = mol_positions()
+    kinds: ℝ[3, 8] = mol_species()
+    v = u[0:3] / sqrt(sum(u[0:3] * u[0:3]))
+    c = cos(3.141592653589793 * u[3])
+    s = sin(3.141592653589793 * u[3])
+    K: ℝ[3, 3] = [[c, s * v[2], 0.0 - s * v[1]], [0.0 - s * v[2], c, s * v[0]], [s * v[1], 0.0 - s * v[0], c]]
+    q = X[m] @ (K + (1.0 - c) * v.outer(v))
+    M: ℝ[8, 4] = zeros(8, 4)
+    M[:, 0:3] = q + 3.8395898
+    M[:, 2] = q[:, 2] + 9.715
+    M[:, 3] = kinds[m]
+    k = len(A) + sum(kinds[m].gt(0))
+    S = zeros(k, 4)
+    S[0:len(A)] = A
+    S[len(A):k] = M[0:k - len(A)]
+    for d: ℕ(2):
+        x = S[:, d]
+        S[:, d] = x + 5.5 - (x.max() + x.min()) / 2.0
+    return S
+
+# Lowers the molecule in steps of 0.1 Å until it is within the van der Waals distance less 1.5 Å
+# of a surface atom or of the site, counted as Si, then takes one step back.
+#
+# Copied from the reference on purpose: the site is where it was before get_system centred the
+# atoms, so it is off by 1 to 4 Å in the plane.
+#
+#   a: number of surface atoms
+def generate_contact_state(S: ℝ[n, 4], a: ℝ): ℝ[n, 4]:
+    vdw: ℝ[6] = [1.5, 2.1, 2.11, 1.7, 1.2, 1.75]
+    C = S.clone()
+    T = S[0:a + 1] * 1.0
+    T[a] = [3.8395898, 3.8395898, 2.715, 1.0]
+    M = S[a:len(S)]
+    near = lookup(vdw, M).reshape(-1, 1) + lookup(vdw, T).reshape(1, -1) - 1.5
+    go = 1.0
+    for k: ℕ(71):
+        if go > 0.5:
+            gap = distances(C[a:len(S)], T) - near
+            close = sum(gap.lt(0.0))
+            C[a:len(S), 2] = C[a:len(S), 2] - 0.1
+            if close > 0.5:
+                go = 0.0
+                C[a:len(S), 2] = C[a:len(S), 2] + 0.2
+    return C
+
+# Largest growth of a distance within the molecule, Å. Above 1 it counts as dissociated.
+def check_if_dissociated_by_distance(C: ℝ[n, 4], F: ℝ[n, 4], a: ℝ): ℝ:
+    M = C[a:len(C)]
+    W = F[a:len(C)]
+    grown = distances(W, W) - distances(M, M)
+    return grown.max()
+
+# Energies of precursor m on site p, as calculate_lkmc_barriers returns them. MD at 2473 K is
+# repeated from a new start until the molecule breaks up; if it never does, the last run is used
+# and that is printed. Saves the last MD run to tag_md.traj and the path to tag.traj.
+#
+#   U: ℝ[t, 4] uniforms and
+#   ξ: ℝ[t, 24, 3] normals, for at most t MD runs (dcmat: 10)
+#   steps, half, relax_steps: MD steps, images per leg, FIRE steps (dcmat: 1000, 50, 50)
+#   old: 1 to follow the ASE 3.24.0 that dcmat pins, 0 for ASE 3.27.1 and newer
+def estimated_adsorption_ebarr(tag: string, occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, nx: ℝ, ny: ℝ, nz: ℝ, m: ℝ, U: ℝ[t, 4], ξ: ℝ[t, 24, 3], steps: ℝ, half: ℝ, relax_steps: ℝ, old: ℝ): ℝ[4]:
+    numbers: ℝ[6] = [0.0, 14.0, 32.0, 6.0, 1.0, 17.0]
+    masses: ℝ[6] = [0.0, 28.085, 72.63, 12.011, 1.008, 35.45]
+    cell: ℝ[3, 3] = [[11.0, 0.0, 0.0], [0.0, 11.0, 0.0], [0.0, 0.0, 15.0]]
+    pbc: ℝ[3] = [1.0, 1.0, 0.0]
+    A = get_surface(occ, nb, p, nx, ny, nz)
+    a = len(A)
+    S = get_system(A, m, U[0])
+    C = S.clone()
+    F = S.clone()
+    z = lookup(numbers, S)
+    w = lookup(masses, S)
+    free = 0.0 * z
+    free[a:len(S)] = 1.0
+    grown = 0.0
+    for t: ℕ(len(U)):
+        if grown <= 1.0:
+            S = get_system(A, m, U[t])
+            C = generate_contact_state(S, a)
+            F = C.clone()
+            v = maxwell_boltzmann(ξ[t, 0:len(S)], w, free, 2473.0)
+            run_nhc_nvt_aimd(tag + "_md", F[:, 0:3], v, w, z, cell, pbc, free, 2473.0, 1.0, steps, 2.0 + old)
+            grown = check_if_dissociated_by_distance(C, F, a)
+    if grown <= 1.0:
+        print("no dissociation in any MD run; using the last one")
+    E = run_neb(tag, S[:, 0:3], C[:, 0:3], F[:, 0:3], z, cell, pbc, free, half, relax_steps, 0.1, old)
+    return calculate_lkmc_barriers(E)

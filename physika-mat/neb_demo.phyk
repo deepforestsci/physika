@@ -1,0 +1,20 @@
+# Ammonia turning inside out through its flat shape: path and barrier with MACE.
+#
+#   CUDA_VISIBLE_DEVICES= physika neb_demo.phyk
+
+from fire import fire_step, max_force
+from neb import band_force, neb_forces, offsets, lengths, idpp_interpolate
+from mace import mace_energy
+from neb_mace import band_energies, relax, run_leg, run_neb
+
+start: ℝ[4, 3] = [[0.0, 0.0, 0.0], [0.94, 0.0, 0.38], [-0.47, 0.814, 0.38], [-0.47, -0.814, 0.38]]
+mid: ℝ[4, 3] = [[0.0, 0.0, 0.38], [1.0, 0.0, 0.38], [-0.5, 0.866, 0.38], [-0.5, -0.866, 0.38]]
+end: ℝ[4, 3] = [[0.0, 0.0, 0.76], [0.94, 0.0, 0.38], [-0.47, 0.814, 0.38], [-0.47, -0.814, 0.38]]
+z: ℝ[4] = [7.0, 1.0, 1.0, 1.0]
+cell: ℝ[3, 3] = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
+pbc: ℝ[3] = [0.0, 0.0, 0.0]
+free: ℝ[4] = [1.0, 1.0, 1.0, 1.0]
+
+# Energies along both legs in kcal/mol, one column each. The path is in neb_demo.traj; look at
+# it with: ase gui neb_demo.traj
+run_neb("neb_demo", start, mid, end, z, cell, pbc, free, 5.0, 20.0, 0.1, 1.0)
