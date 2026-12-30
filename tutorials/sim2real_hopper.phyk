@@ -1,0 +1,167 @@
+# Sand: a spring-leg robot hops, and the simulator is missing the sand.
+# The "real" robot is a second program, written differently (finer steps, sand that resists with
+# depth, speed-squared drag). It is a stand-in, not hardware, and the fit never sees it.
+# q = [k, c, μ, β]: stiffness, damping, sand friction, sand drag. Real sand: 400, 1, 30 per metre of depth, 0.3
+physika.seed(0)
+
+g: ℝ = 9.81
+L0: ℝ = 0.3
+dt: ℝ = 0.004
+SIM: ℝ = 0.0
+REAL: ℝ = 1.0
+
+def sign(v: ℝ): ℝ:
+    s: ℝ = 0.0
+    if v > 0.0:
+        s = 1.0
+    if v < 0.0:
+        s = -1.0
+    return s
+
+# a = (k δ - c v - μ σ - β σ v² + T (σ² + σ) / 2) / M, with σ = sign(v)
+# every term is a force, so a wrong term is flagged by the units
+def accel(δ: ℝ ← [m], v: ℝ ← [m, s**-1], σ: ℝ, T: ℝ ← [kg, m, s**-2],
+          k: ℝ ← [kg, s**-2], c: ℝ ← [kg, s**-1], μ: ℝ ← [kg, m, s**-2],
+          β: ℝ ← [kg, m**-1], M: ℝ ← [kg]): ℝ ← [m, s**-2]:
+    return (k * δ - c * v - μ * σ - β * σ * v * v + T * (σ * σ + σ) / 2.0) / M
+
+# δ = L0 - y, a = -g + accel (in contact, δ > 0), v' = v + dt a, y' = y + dt v'
+def step(y: ℝ, v: ℝ, T: ℝ, q: ℝ[4]): ℝ[2]:
+    δ: ℝ = L0 - y
+    a: ℝ = -g
+    if δ > 0.0:
+        σ: ℝ = sign(v)
+        a = a + accel(δ, v, σ, T, q[0], q[1], q[2], q[3], 1.0)
+    w: ℝ = v + dt * a
+    return [y + dt * w, w]
+
+# the same step on the real robot: sand that resists with depth (30 δ σ) and speed squared (0.3 σ v²),
+# taken in four finer sub-steps of dt / 4
+def real_step(y: ℝ, v: ℝ, T: ℝ): ℝ[2]:
+    for j:ℕ(4):
+        δ: ℝ = L0 - y
+        a: ℝ = -g
+        if δ > 0.0:
+            σ: ℝ = sign(v)
+            a = a + 400.0 * δ - v - 30.0 * δ * σ - 0.3 * σ * v * v + T * (σ * σ + σ) / 2.0
+        v = v + 0.25 * dt * a
+        y = y + 0.25 * dt * v
+    return [y, v]
+
+# the height of the body at each of n steps, dropped from 0.55 m (q is not used by the real robot)
+def hop(T: ℝ, who: ℝ, q: ℝ[4], n: ℕ): ℝ[n]:
+    y: ℝ = 0.55
+    v: ℝ = 0.0
+    s: ℝ[2] = [y, v]
+    h: ℝ[n] = zeros(n)
+    for i:ℕ(n):
+        if who > 0.5:
+            s = real_step(y, v, T)
+        else:
+            s = step(y, v, T, q)
+        y = s[0]
+        v = s[1]
+        h[i] = y
+    return h
+
+# top of the hop: the highest point after the first 450 steps
+def apex(T: ℝ, who: ℝ, q: ℝ[4]): ℝ:
+    h: ℝ[750] = hop(T, who, q, 750)
+    top: ℝ = max(h[450:])
+    return top
+
+# (1 / 450) Σ (y_sim - y_measured)²
+def miss(T: ℝ, q: ℝ[4], data: ℝ[450]): ℝ:
+    d: ℝ[450] = hop(T, SIM, q, 450) - data
+    return ∑(d * d) / 450.0
+
+# fitted numbers to simulator constants: the strengths are squares, so they can never be negative
+def phys(w: ℝ[4]): ℝ[4]:
+    return [100.0 * w[0], w[1], 4.0 * w[2] * w[2], w[3] * w[3]]
+
+# two tests, a drop (thrust 0) and a hop (thrust 12). the two errors add up
+def lossf(w: ℝ[4], y_drop: ℝ[450], y_hop: ℝ[450]): ℝ:
+    q: ℝ[4] = phys(w)
+    return miss(0.0, q, y_drop) + miss(12.0, q, y_hop)
+
+# bisection on the thrust so that the hop reaches 0.60 m
+def design(who: ℝ, q: ℝ[4]): ℝ:
+    lo: ℝ = 0.0
+    hi: ℝ = 40.0
+    for it:ℕ(12):
+        mid: ℝ = 0.5 * (lo + hi)
+        if apex(mid, who, q) < 0.6:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+noise_drop: ℝ[450] ~ 𝒩(0.0, 0.003, 450)
+noise_hop: ℝ[450] ~ 𝒩(0.0, 0.003, 450)
+plain: ℝ[4] = [400.0, 1.0, 0.0, 0.0]
+y_drop: ℝ[450] = hop(0.0, REAL, plain, 450) + noise_drop
+y_hop: ℝ[450] = hop(12.0, REAL, plain, 450) + noise_hop
+
+# w ← w - η ∇loss, on w = [k / 100, c, friction strength, drag strength]
+# a strength that starts at 0 stays 0, because the slope of its square is 0 there
+def fit(start: ℝ[4], epochs: ℕ): ℝ[4]:
+    w: ℝ[4] = start
+    η: ℝ[4] = [40.0, 40.0, 4.0, 4.0]
+    for it:ℕ(epochs):
+        grad: ℝ[4] = ∇(lossf(w, y_drop, y_hop), w)
+        w = w - η * grad
+    return w
+
+# l0 is the error with numbers only, l1 and l2 with friction, then drag added.
+# an effect is missing when l0 is over 1.8 times the noise floor and a candidate cuts it
+# to 60 percent or less. 0: none
+def diagnose(l0: ℝ, l1: ℝ, l2: ℝ, floor: ℝ): ℝ:
+    dec: ℝ = 0.0
+    if l0 > 1.8 * floor:
+        if l1 < 0.6 * l0:
+            dec = 1.0
+        if l2 < 0.6 * l0:
+            if l2 < l1:
+                dec = 2.0
+    return dec
+
+def best(d: ℝ, w_none: ℝ[4], w_fric: ℝ[4], w_drag: ℝ[4]): ℝ[4]:
+    r: ℝ[4] = w_none
+    if d > 0.5:
+        r = w_fric
+    if d > 1.5:
+        r = w_drag
+    return r
+
+w_none: ℝ[4] = fit([4.0, 1.0, 0.0, 0.0], 300)
+w_fric: ℝ[4] = fit([4.0, 1.0, 0.3, 0.0], 300)
+w_drag: ℝ[4] = fit([4.0, 1.0, 0.0, 0.3], 300)
+l0: ℝ = lossf(w_none, y_drop, y_hop)
+l1: ℝ = lossf(w_fric, y_drop, y_hop)
+l2: ℝ = lossf(w_drag, y_drop, y_hop)
+print([l0, l1, l2])
+# two tests are added in the loss, so the noise floor is 2 * 0.003 squared
+dec: ℝ = diagnose(l0, l1, l2, 2.0 * 0.003 * 0.003)
+print(dec)
+wb: ℝ[4] = best(dec, w_none, w_fric, w_drag)
+ours: ℝ[4] = phys(wb)
+fitonly: ℝ[4] = phys(w_none)
+# retune the hop thrust in each simulator, then run it on the real robot
+print(design(SIM, plain))
+print(design(REAL, plain))
+print(apex(design(SIM, plain), REAL, plain))
+print(apex(design(SIM, fitonly), REAL, plain))
+print(apex(design(SIM, ours), REAL, plain))
+
+# thrusts the fit never saw: predicted top height minus the real top height, for
+# the plain simulator, the numbers-only fit and ours
+def heldout(T: ℝ): ℝ[3]:
+    top: ℝ = apex(T, REAL, plain)
+    return [apex(T, SIM, plain) - top, apex(T, SIM, fitonly) - top, apex(T, SIM, ours) - top]
+
+print(heldout(8.0))
+print(heldout(16.0))
+print(heldout(25.0))
+
+# plot_hops is not built in; see the tutorial docs for a matplotlib helper.
+#plot_hops(hop(12.0, REAL, plain, 750), hop(12.0, SIM, plain, 750), hop(12.0, SIM, ours, 750))
