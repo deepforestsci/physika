@@ -1,0 +1,55 @@
+def tanh(z: ℝ[k,h]): ℝ[k,h]:
+    num: ℝ[k,h] = exp(z) - exp(-z)
+    denom: ℝ[k,h] = exp(z) + exp(-z)
+    res: ℝ[k,h] = num / denom
+    return res
+
+def sigmoid(z: ℝ[k,h]): ℝ[k,h]:
+    res: ℝ[k,h] = 1.0 / (1.0 + exp(-z))
+    return res
+
+
+class Encoder(We: ℝ[m,n], be: ℝ[t,n], Wz: ℝ[n,h], bz: ℝ[t,h]):
+    def λ(x: ℝ[t,m]) → ℝ[t,h]:
+        he: ℝ[t,n] = tanh(x @ We + be)
+        return he @ Wz + bz
+    def update_params(lr: ℝ, learnable_grads: ℝ[p]):
+        this.We = this.We - lr * learnable_grads[0]
+        this.be = this.be - lr * learnable_grads[t]
+        this.Wz = this.Wz - lr * learnable_grads[2]
+        this.bz = this.bz - lr * learnable_grads[3]
+
+class Decoder(Wa: ℝ[h,n], ba: ℝ[t,n], Wo: ℝ[n,m], bo: ℝ[t,m]):
+    def λ(z: ℝ[t,h]) → ℝ[t,m]:
+        hid: ℝ[t,n] = tanh(z @ Wa + ba)
+        return sigmoid(hid @ Wo + bo)
+    def update_params(lr: ℝ, learnable_grads: ℝ[p]):
+        this.Wa = this.Wa - lr * learnable_grads[0]
+        this.ba = this.ba - lr * learnable_grads[1]
+        this.Wo = this.Wo - lr * learnable_grads[2]
+        this.bo = this.bo - lr * learnable_grads[3]
+
+
+class AutoEncoder(f: Encoder, g: Decoder):
+    def λ(X: ℝ[T,N]) → ℝ[T,N]:
+        return g(f(X))
+    def loss(target: ℝ[T,N], x_hat: ℝ[T,N]) → ℝ:
+        return sum((x_hat - target)**2)
+
+
+class VariationalAutoEncoder(enc: Encoder, dec: Decoder, lat: ℝ):
+    μ: ℝ[t,lat]
+    lv: ℝ[t,lat]
+    def λ(X: ℝ[T,N]) → ℝ[T,N]:
+        μ, lv = enc(X)
+        this.μ = μ # we can imporve here to update implicit ‘.this‘
+        this.lv = lv # we can imporve here to update implicit ‘.this‘
+        ε: ℝ[T,lat] ~ 𝒩 (0.0, 1.0, 1, lat)
+        σ: ℝ[T,lat] = exp(this.lv * 0.5)
+        z: ℝ[T,lat] = this.μ + σ * ε # implemente reparam trick interanlly
+        return dec(z)
+    def loss(target: ℝ[T,M], x_hat: ℝ[T,M]) → ℝ:
+        kl: ℝ = - 0.5 * sum(1.0 + this.lv - this.μ ** 2 - exp(this.lv))
+        recon: ℝ = - sum(target * log(x_hat + 1e-7) + (1.0 - target) * log(1.0 - x_hat
+        + 1e-7))
+        return recon + kl
