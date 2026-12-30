@@ -1709,6 +1709,13 @@ def generate_function(
     if body is not None:
         body_code = ast_to_torch_expr(body)
         lines.append(f"    return {body_code}")
+    # implicit return when last stmt is function call
+    # `p_statement_function_body_only` handles it, with body=None
+    # e.g
+    # def f_sq(x: R): R:
+    #   f(x)
+    elif statements and statements[-1][0] == "body_call":
+        lines[-1] = f"    return {lines[-1].lstrip()}"
 
     return "\n".join(lines)
 
