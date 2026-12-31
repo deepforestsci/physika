@@ -1,0 +1,102 @@
+# Nonlinear rotating shallow water on a periodic unit square, flat bottom.
+# Dimensionless quantities; q = [h, hu, hv], with positive water depth h.
+# Constant Coriolis parameter f: source = [0, f*hv, -f*hu].
+# First-order Rusanov finite volumes + third-order SSPRK(3,3).
+# Adapted from the existing Physika shallow_water_rk3 tutorial.
+
+def face_speed(a: ℝ[m, n], axis: ℕ): ℝ[m, n]:
+    neighbor: ℝ[m, n] = roll(a, -1, axis)
+    return 0.5 * (a + neighbor + abs(a - neighbor))
+
+# Negative conservative flux divergence; axis 0 is x and axis 1 is y.
+def divergence(w: ℝ[m, n], fx: ℝ[m, n], fy: ℝ[m, n],
+               ax: ℝ[m, n], ay: ℝ[m, n], dx: ℝ, dy: ℝ): ℝ[m, n]:
+    F: ℝ[m, n] = (0.5 * (fx + roll(fx, -1, 0))
+                 - 0.5 * ax * (roll(w, -1, 0) - w))
+    G: ℝ[m, n] = (0.5 * (fy + roll(fy, -1, 1))
+                 - 0.5 * ay * (roll(w, -1, 1) - w))
+    return -(F - roll(F, 1, 0)) / dx - (G - roll(G, 1, 1)) / dy
+
+def rhs(q: ℝ[3, m, n], g: ℝ, f: ℝ, dx: ℝ, dy: ℝ): ℝ[3, m, n]:
+    h, hu, hv: ℝ[m, n] = q[0], q[1], q[2]
+    u, v: ℝ[m, n] = hu / h, hv / h
+    c: ℝ[m, n] = sqrt(g * h)
+    ax: ℝ[m, n] = face_speed(abs(u) + c, 0)
+    ay: ℝ[m, n] = face_speed(abs(v) + c, 1)
+    pressure: ℝ[m, n] = 0.5 * g * h * h
+    # Components of F(q) and G(q), in the order h, hu, hv.
+    Fx_h, Fx_hu, Fx_hv: ℝ[m, n] = hu, hu * u + pressure, hu * v
+    Fy_h, Fy_hu, Fy_hv: ℝ[m, n] = hv, hv * u, hv * v + pressure
+    dh: ℝ[m, n] = divergence(h, Fx_h, Fy_h, ax, ay, dx, dy)
+    dhu: ℝ[m, n] = (divergence(hu, Fx_hu, Fy_hu, ax, ay, dx, dy)
+                   + f * hv)
+    dhv: ℝ[m, n] = (divergence(hv, Fx_hv, Fy_hv, ax, ay, dx, dy)
+                   - f * hu)
+    return [dh, dhu, dhv]
+
+# Include rotation in EVERY stage, using that stage's momenta.
+def rk3_step(q: ℝ[3, m, n], g: ℝ, f: ℝ, dx: ℝ, dy: ℝ, Δt: ℝ): ℝ[3, m, n]:
+    q1: ℝ[3, m, n] = q + Δt * rhs(q, g, f, dx, dy)
+    q2: ℝ[3, m, n] = 0.75 * q + 0.25 * (q1 + Δt * rhs(q1, g, f, dx, dy))
+    q_next: ℝ[3, m, n] = q / 3.0 + (2.0 / 3.0) * (q2 + Δt * rhs(q2, g, f, dx, dy))
+    return q_next
+
+# Smooth periodic surface bump, initially at rest.
+def initial_state(Nx: ℕ, Ny: ℕ, H: ℝ, amplitude: ℝ): ℝ[3, Nx, Ny]:
+    x: ℝ[Nx] = for i:ℕ(Nx) -> (i + 0.5) / Nx
+    y: ℝ[Ny] = for j:ℕ(Ny) -> (j + 0.5) / Ny
+    π: ℝ = 3.141592653589793
+    bump: ℝ[Nx, Ny] = for i:ℕ(Nx) -> for j:ℕ(Ny) -> exp(
+        (cos(2 * π * (x[i] - 0.5)) + cos(2 * π * (y[j] - 0.5)) - 2.0) / 0.12)
+    h: ℝ[Nx, Ny] = H + amplitude * bump
+    zero: ℝ[Nx, Ny] = 0.0 * h
+    return [h, zero, zero]
+
+Nx: ℕ = 24
+Ny: ℕ = 24
+H, g, f: ℝ = 1.0, 1.0, 5.0
+# Positive f gives clockwise inertial rotation for x east, y north.
+dx, dy: ℝ = 1.0 / Nx, 1.0 / Ny
+Δt: ℝ = 0.003
+steps: ℕ = 200
+# Fixed Δt is for this example only. Check h > 0 and the wave CFL at
+# every stage if changing parameters; also resolve rotation (|f| * Δt << 1).
+# No wetting/drying, topography, viscosity, or geostrophic well-balancing.
+initial: ℝ[3, Nx, Ny] = initial_state(Nx, Ny, H, 0.05)
+final: ℝ[3, Nx, Ny] = initial
+for step:ℕ(steps):
+    final = rk3_step(final, g, f, dx, dy, Δt)
+
+mean_depth_change: ℝ = mean(final[0] - initial[0])
+mean_depth_change
+
+# Separate inverse experiment: noise-free velocities at t = 0.12.
+fit_N: ℕ = 12
+fit_steps: ℕ = 40
+fit_dx: ℝ = 1.0 / fit_N
+fit_initial: ℝ[3, fit_N, fit_N] = initial_state(fit_N, fit_N, H, 0.05)
+
+def fit_velocity(candidate_f: ℝ): ℝ[2, fit_N, fit_N]:
+    q: ℝ[3, fit_N, fit_N] = fit_initial
+    for k:ℕ(fit_steps):
+        q = rk3_step(q, g, candidate_f, fit_dx, fit_dx, Δt)
+    return [q[1] / q[0], q[2] / q[0]]
+
+true_f: ℝ = 5.0
+observed: ℝ[2, fit_N, fit_N] = fit_velocity(true_f)
+
+def fit_loss(candidate_f: ℝ): ℝ:
+    predicted: ℝ[2, fit_N, fit_N] = fit_velocity(candidate_f)
+    return mean((predicted - observed)**2) / mean(observed**2)
+
+learned_f, learning_rate: ℝ = 2.0, 100.0
+epochs: ℕ = 8
+initial_loss: ℝ = fit_loss(learned_f)
+for epoch:ℕ(epochs):
+    dJ_df: ℝ = ∇(fit_loss, learned_f)
+    learned_f = learned_f - learning_rate * dJ_df
+final_loss: ℝ = fit_loss(learned_f)
+true_f
+initial_loss
+learned_f
+final_loss
