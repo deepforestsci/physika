@@ -51,15 +51,14 @@ def surface_state(occ: ℝ[n], nb: ℝ[n, 16], lay: ℝ[n], p: ℝ, nz: ℝ, Q: 
                 has[s] = 1.0
     q = Q[has[0] + 2.0 * has[1] + 4.0 * has[2] + 8.0 * has[3]]
     out = q * 14.0
-    for once: ℕ(1):
-        if q < 11.5:
-            V = Yt @ A[h] @ Y
-            w[0, 0] = sum(T[q, 0] * V)
-            w[1, 0] = sum(T[q, 1] * V)
-            D = S[q] @ w
-            best = D[0, 0]
-            for k: ℕ(14):
-                if D[k, 0] < best:
-                    best = D[k, 0]
-                    out = q * 14.0 + k
+    if q < 11.5:
+        V = Yt @ A[h] @ Y
+        w[0, 0] = sum(T[q, 0] * V)
+        w[1, 0] = sum(T[q, 1] * V)
+        D = S[q] @ w
+        best = D[0, 0]
+        for k: ℕ(14):
+            if D[k, 0] < best:
+                best = D[k, 0]
+                out = q * 14.0 + k
     return out

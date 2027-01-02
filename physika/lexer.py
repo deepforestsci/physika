@@ -265,9 +265,7 @@ class IndentLexer:
             for extra in iter(sub.token, None):
                 extra.lineno, extra.lexpos = tok.lineno, tok.lexpos
                 self.token_queue.append(extra)
-            # `⁻¹` keeps its spelling: after a name it is the matrix inverse
-            tok.type = "POWER"
-            tok.value = "⁻¹" if tok.value == "⁻¹" else "**"
+            tok.type, tok.value = "POWER", "**"
 
         # After FOR, treat IMAGINARY as ID (allow 'i' as loop variable)
         if tok and tok.type == "FOR":

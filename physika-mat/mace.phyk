@@ -23,7 +23,7 @@
 #   shift: ℝ[cells, 3] the cells within that reach
 #   d:     ℝ[cells, n, n] distances from every atom to every atom of each cell
 def neighbor_list(r: ℝ[n, 3], cell: ℝ[3, 3], pbc: ℝ[3]): ℝ[e, 5]:
-    g = cell⁻¹
+    g = cell.inverse()
     f = r @ g
     m = torch.floor(pbc * (6.0 * g.norm(2, 0) + f.amax(0) - f.amin(0)))
     k = zeros(2 * m[0] + 1, 2 * m[1] + 1, 2 * m[2] + 1).eq(0).nonzero() - m

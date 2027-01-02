@@ -63,8 +63,8 @@ def ase_divisor(tloop=TLOOP):
 
 ASE_NDIV = ase_divisor()
 
-IMPORTS = ("from aimd import hstep, eqi, mod3, sy_x, sy_deltas, Q_chain, S2_link, "
-           "S2_down, S2_up, η_update, η_c, p_rescale, div_rows, kinetic, twoK, "
+IMPORTS = ("from aimd import sy_deltas, Q_chain, S2_link, "
+           "S2_down, S2_up, η_update, p_rescale, div_rows, kinetic, twoK, "
            "temperature, harmonic_forces, harmonic_forces_ad, harmonic_energy, "
            "nhc_energy, conserved_K, metric_factor\n\n")
 
@@ -122,7 +122,7 @@ def setup_block(tloop=TLOOP, ndiv=ASE_NDIV, springs=None):
         + decl("r0", Q0)
         + decl("p0", P0)
         + f"Q: ℝ[{TCHAIN}] = Q_chain(Nf, kT, τ, M)\n"
-        + f"DSY: ℝ[{nsub}] = sy_deltas(dt2, {float(nsub)}, {float(nsub)}, {float(ndiv)})\n"
+        + f"DSY: ℝ[{nsub}] = sy_deltas(dt2, {float(nsub)}, {float(ndiv)})\n"
     )
 
 

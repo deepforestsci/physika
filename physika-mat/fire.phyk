@@ -31,21 +31,20 @@ def fire_step(r: ℝ[n, 3], v: ℝ[n, 3], F: ℝ[n, 3], st: ℝ[3]): ℝ:
     k: ℝ = st[2] * 1.0
     x: ℝ = 0.0
     y: ℝ = 0.0
-    for once: ℕ(1):
-        if sum(F * v0) > 0.0:
-            x = 1.0 - a
-            y = a * sqrt(sum(v0 * v0) / sum(F * F))
-            if k > 5.0:
-                a = a * 0.99
-                dt = dt * 1.1
-                if dt > 1.0:
-                    dt = 1.0
-            k = k + 1.0
-        else:
-            if k > -0.5:
-                a = 0.1
-                dt = dt * 0.5
-            k = 0.0
+    if sum(F * v0) > 0.0:
+        x = 1.0 - a
+        y = a * sqrt(sum(v0 * v0) / sum(F * F))
+        if k > 5.0:
+            a = a * 0.99
+            dt = dt * 1.1
+            if dt > 1.0:
+                dt = 1.0
+        k = k + 1.0
+    else:
+        if k > -0.5:
+            a = 0.1
+            dt = dt * 0.5
+        k = 0.0
     u = x * v0 + (y + dt) * F
     h: ℝ = dt * 1.0
     d: ℝ = dt * sqrt(sum(u * u))

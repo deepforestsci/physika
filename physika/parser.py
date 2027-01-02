@@ -1234,21 +1234,9 @@ def p_func_term_power(p):
     p[0] = p[1]
 
 
-def power_or_inverse(base, op, exponent):
-    """AST node for a power. ``A⁻¹`` builds the same node as ``inv(A)``.
-
-    Restricted to a bare name; a compound expression needs the call form,
-    e.g. ``inv(A @ B)``.
-    """
-    if (op == "⁻¹" and base[0] == "var"
-            and exponent == ("neg", ("num", 1))):
-        return ("call", "inv", [base])
-    return ("pow", base, exponent)
-
-
 def p_func_power_pow(p):
     """func_power : func_factor POWER func_power"""
-    p[0] = power_or_inverse(p[1], p[2], p[3])
+    p[0] = ("pow", p[1], p[3])
 
 
 def p_func_power_neg(p):
@@ -1430,7 +1418,7 @@ def p_term_power(p):
 
 def p_power_pow(p):
     """power : factor POWER power"""
-    p[0] = power_or_inverse(p[1], p[2], p[3])
+    p[0] = ("pow", p[1], p[3])
 
 
 def p_power_neg(p):
