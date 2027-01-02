@@ -1,0 +1,468 @@
+# Lattice KMC of SiGe:C epitaxy on Si(100): event list, event execution and the BKL loop.
+# Physika twin of ProcessManager and LatticeKMC in epitaxy_suite/lkmc.py, and of the driver in
+# epitaxy.py. The event list is kept between steps exactly as the reference keeps it, flaws
+# included: post_selection_cleanup drops every event that touches the changed region but only
+# rescans the sites inside it, so events centred just outside are lost until something else
+# changes near them, and a few that no longer fit linger. Growth is slower for it. Do not fix
+# it here: the reference is frozen and its weights are used with this behaviour.
+#
+# Two differences remain. Where the reference follows ASE's neighbour order or set order, both
+# arbitrary, this uses the slot order of nb and the lowest site id. And an empty site with only
+# Ge and H around it may get another energy, because the reference's model for it (fitted on 3
+# samples) ties to rounding error.
+#
+# Imports do not chain: a program importing lkmc_run must also import what the lines below
+# import. lkmc_demo.phyk has the full list.
+#
+# Parameters shared across this file, not repeated per function:
+#   occ:  ℝ[n] species, X=0 Si=1 Ge=2 C=3 H=4 Cl=5
+#   nb:   ℝ[n, 16] neighbour ids, nearest four first, -1 outside the slab
+#   lay:  ℝ[n] layer of each site
+#   top:  ℝ[4*nx*ny] highest filled site of each xy column, or -1
+#   sli:  first site id that is not frozen substrate
+#   SP, BD: precursor atoms and bonds, see lkmc_tables
+#   w:    ℝ[30] fitted weights, order in lkmc_rates
+#   kind: 0-2 precursor adsorption, 10-13 desorption of [H,Cl] [H,H] [Cl,Cl,Si] [C],
+#         20 H2 adsorption, 30 segregation
+#   site, at: ℝ[e], ℝ[e, 8] centre of each event and the sites it changes, padded with -1
+#   base: ℝ[e] rate, or for an adsorption the surface velocity it is computed from
+#   ne:   events in the list
+#   todo, watch: ℝ[n] flags, sites to scan next and buried atoms waiting for a target
+#   lcut: layer below which an empty site is a buried vacancy, which may only segregate
+
+from lkmc_tables import shell_offsets, mol_species, mol_bonds, mol_mass, mol_natoms, comp_index, pair_class, pair_table, cluster_scores
+from lkmc_surface import surface_state, pair_masks
+from lkmc_rates import ads_kq, ads_rate, calculate_precursor_tooling, h2_barrier, desorption_rate, get_segregation_model
+from lkmc_adsorb import get_sites, is_site_available, find_embedding, get_start_idx, get_second_site
+from lkmc_remove import get_process_indices, get_free_surface_site_ids, find_bare_surface_target
+
+# Atoms removed by each desorption channel, per species code.
+def channel_atoms(): ℝ[4, 6]:
+    return [[0.0, 0.0, 0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0, 2.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0, 2.0], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]]
+
+# Substrate of nstart Si layers under vacuum.
+def get_si_100_lattice_3d(nx: ℝ, ny: ℝ, nz: ℝ, nstart: ℝ): ℝ[n]:
+    occ: ℝ[n] = zeros(nx * ny * nz)
+    for p: ℕ(nx * ny * nstart):
+        occ[p] = 1.0
+    return occ
+
+# Atoms of each species in the 17-site shell of p, the centre included.
+def tally(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, cnt: ℝ[6]): ℝ:
+    for q: ℕ(6):
+        cnt[q] = 0.0
+    cnt[occ[p]] = 1.0
+    for q: ℕ(16):
+        s = nb[p, q]
+        if s > -0.5:
+            cnt[occ[s]] = cnt[occ[s]] + 1.0
+    return 1.0
+
+# Gas side of the rates, one row per adsorbing species: SiH4, GeH4, CH3SiH3, H2.
+# Columns: mass, partial pressure in Torr, tooling factor.
+#
+#   pp, ph2: partial pressures in mTorr
+def gas_table(T: ℝ, pp: ℝ[3], ph2: ℝ, w: ℝ[q]): ℝ[4, 3]:
+    G: ℝ[4, 3] = zeros(4, 3)
+    M: ℝ[3] = mol_mass()
+    for m: ℕ(3):
+        G[m, 0] = M[m]
+        G[m, 1] = pp[m] * 0.001
+        G[m, 2] = calculate_precursor_tooling(m * 1.0, T, pp, w)
+    G[3, 0] = 2.016
+    G[3, 1] = ph2 * 0.001 * w[5]
+    G[3, 2] = 1.0 / w[0]
+    return G
+
+# Surface velocity of every (precursor, energy state). The state depends on the local
+# environment alone, so this is done once per run.
+def kq_table(T: ℝ, w: ℝ[q], EN: ℝ[3, 13, 14, 3]): ℝ[3, 182]:
+    M: ℝ[3] = mol_mass()
+    A: ℝ[3] = mol_natoms()
+    KQ: ℝ[3, 182] = zeros(3, 182)
+    for m: ℕ(3):
+        for c: ℕ(13):
+            for k: ℕ(14):
+                KQ[m, c * 14 + k] = ads_kq(T, M[m], A[m], w[18], EN[m, c, k, 0], EN[m, c, k, 1], EN[m, c, k, 2], 0.5)
+    return KQ
+
+# Add event k centred on p, changing the first m of sites. Returns the new count.
+def append(kind: ℝ[e], site: ℝ[e], base: ℝ[e], at: ℝ[e, 8], ne: ℝ, k: ℝ, p: ℝ, r: ℝ, sites: ℝ[h], m: ℝ): ℝ:
+    kind[ne] = k
+    site[ne] = p
+    base[ne] = r
+    for a: ℕ(8):
+        at[ne, a] = -1.0
+        if a < m:
+            at[ne, a] = sites[a]
+    return ne + 1.0
+
+# Scan the sites flagged in todo and append their events. Returns the new count.
+#
+#   KQ, G: kq_table and gas_table
+#   Q, A, PT, S: comp_index, pair_masks, pair_table, cluster_scores, for surface_state
+#   col:   ℝ[n] xy column of each site
+def get_processes(todo: ℝ[n], watch: ℝ[n], occ: ℝ[n], nb: ℝ[n, 16], lay: ℝ[n], col: ℝ[n], top: ℝ[c], nx: ℝ, ny: ℝ, nz: ℝ, sli: ℝ, lcut: ℝ, T: ℝ, w: ℝ[q], G: ℝ[4, 3], KQ: ℝ[3, 182], Q: ℝ[16], A: ℝ[2, 16, 16, 16], PT: ℝ[12, 2, 16, 4, 4], S: ℝ[12, 14, 3], SP: ℝ[3, 8], BD: ℝ[3, 8, 4], kind: ℝ[e], site: ℝ[e], base: ℝ[e], at: ℝ[e, 8], n0: ℝ): ℝ:
+    NEED: ℝ[4, 6] = channel_atoms()
+    cnt: ℝ[6] = zeros(6)
+    place: ℝ[8] = zeros(8)
+    hit: ℝ[17] = zeros(17)
+    kseg: ℝ = get_segregation_model(T)
+    ne: ℝ = n0 * 1.0
+    st: ℝ = 0.0
+    for o: ℕ(len(occ)):
+        p = o * 1.0
+        ok = 0.0
+        if todo[p] > 0.5:
+            ok = is_site_available(occ, nb, lay, p, sli, lcut)
+        if ok > 0.5:
+            buried = 0.0
+            if occ[p] < 0.5:
+                if lay[p] < lcut:
+                    buried = 1.0
+            if buried < 0.5:
+                ok = tally(occ, nb, p, cnt)
+                if occ[p] < 0.5:
+                    st = -1.0
+                    fit = get_start_idx(occ, nb, p, 0, SP, BD, place)
+                    for m: ℕ(3):
+                        if G[m, 1] > 0.0:
+                            # GeH4 has the shape of SiH4, so it fits wherever that does.
+                            if m > 1:
+                                fit = get_start_idx(occ, nb, p, m, SP, BD, place)
+                            if fit > -0.5:
+                                if st < -0.5:
+                                    st = surface_state(occ, nb, lay, p, nz, Q, A, PT, S)
+                                ne = append(kind, site, base, at, ne, m, p, KQ[m, st], place, 8.0)
+                    s = get_second_site(occ, nb, p)
+                    if s > -0.5:
+                        hit[0] = p
+                        hit[1] = s
+                        kh = ads_kq(T, G[3, 0], 2.0, 0.0, 0.0, 0.0, h2_barrier(cnt[2], cnt[3], w), 0.1)
+                        ne = append(kind, site, base, at, ne, 20.0, p, kh, hit, 2.0)
+                else:
+                    for ch: ℕ(4):
+                        # Interstitial carbon exists only when a carbon precursor is present.
+                        ok = 1.0
+                        if ch > 2:
+                            if G[2, 1] == 0.0:
+                                ok = 0.0
+                        for q: ℕ(6):
+                            if cnt[q] < NEED[ch, q]:
+                                ok = 0.0
+                        if ok > 0.5:
+                            ok = get_process_indices(occ, nb, p, NEED[ch], sli, hit)
+                        if ok > 0.5:
+                            kd = desorption_rate(ch, T, cnt[2], cnt[3], w)
+                            if ch > 2:
+                                kd = kd * (cnt[3] - 1.0) ** 2.0
+                            ne = append(kind, site, base, at, ne, 10.0 + ch, p, kd, hit, ok)
+            # Buried vacancies, H and Cl
+            if buried * 4.0 + occ[p] > 3.5:
+                s = find_bare_surface_target(occ, nb, lay, p, top, nx, ny)
+                if s > -0.5:
+                    hit[0] = p
+                    hit[1] = s
+                    ne = append(kind, site, base, at, ne, 30.0, p, kseg, hit, 2.0)
+                else:
+                    if top[col[p]] != p:
+                        watch[p] = 1.0
+    return ne
+
+# Rates of the listed events. That of an adsorption depends on how many sites offer it.
+#
+#   ptot: total pressure, Torr
+#   nc:   sites per layer
+#   seen: sites offering each adsorption, the last entry being H2
+def get_bkl_data(kind: ℝ[e], base: ℝ[e], rate: ℝ[e], ne: ℝ, nc: ℝ, T: ℝ, ptot: ℝ, G: ℝ[4, 3], w: ℝ[q]): ℝ:
+    seen: ℝ[4] = zeros(4)
+    for r: ℕ(2):
+        for o: ℕ(ne):
+            m = -1.0
+            if kind[o] < 3.0:
+                m = kind[o]
+            if kind[o] == 20.0:
+                m = 3.0
+            if r < 1:
+                rate[o] = base[o]
+                if m > -0.5:
+                    seen[m] = seen[m] + 1.0
+            else:
+                if m > -0.5:
+                    rate[o] = ads_rate(base[o], seen[m] / nc, T, G[m, 0], G[m, 1], ptot, G[m, 2], w[17])
+    return ne
+
+# Carry out event k, centred on p. The state may have changed since it was listed, so as in the
+# reference it can fail: 0 is returned, nothing changes and the clock stands still. An
+# adsorption that no longer fits anywhere on p does nothing, but its time counts.
+#
+#   at: ℝ[8] sites it changes, updated if a molecule now lands elsewhere
+# Python: execute_process of every process class
+def execute_process(k: ℝ, p: ℝ, at: ℝ[8], occ: ℝ[n], nb: ℝ[n, 16], lay: ℝ[n], top: ℝ[c], nx: ℝ, ny: ℝ, lcut: ℝ, SP: ℝ[3, 8], BD: ℝ[3, 8, 4]): ℝ:
+    place: ℝ[8] = zeros(8)
+    ok: ℝ = 1.0
+    s: ℝ = 0.0
+    m: ℝ = 0.0
+    if k < 29.0:
+        if occ[p] < 0.5:
+            if lay[p] < lcut:
+                ok = 0.0
+    if ok * (3.0 - k) > 0.5:
+        for a: ℕ(8):
+            if at[a] == p:
+                s = a * 1.0
+        m = find_embedding(occ, nb, p, k, s, SP, BD, place)
+        if m < 0.5:
+            if get_start_idx(occ, nb, p, k, SP, BD, place) > -0.5:
+                ok = 0.0
+        for a: ℕ(8):
+            if m > 0.5:
+                at[a] = place[a]
+                if place[a] > -0.5:
+                    occ[place[a]] = SP[k, a]
+    if abs(k - 11.5) < 2.0:
+        for a: ℕ(8):
+            if at[a] > -0.5:
+                occ[at[a]] = 0.0
+    if ok * k == 20.0:
+        occ[at[0]] = 4.0
+        occ[at[1]] = 4.0
+    if k == 30.0:
+        s = find_bare_surface_target(occ, nb, lay, p, top, nx, ny)
+        if s == at[1]:
+            m = occ[s] * 1.0
+            occ[s] = occ[p]
+            occ[p] = m
+        else:
+            ok = 0.0
+    return ok
+
+# Remove every event that touches a site flagged in hit, keeping the order of the rest, and
+# mark its centre in out with kind + 1. Returns the new count.
+def drop_processes_at(hit: ℝ[n], out: ℝ[n], kind: ℝ[e], site: ℝ[e], base: ℝ[e], at: ℝ[e, 8], ne: ℝ): ℝ:
+    k: ℝ = 0.0
+    for o: ℕ(ne):
+        gone = hit[site[o]] * 1.0
+        for a: ℕ(8):
+            if gone < 0.5:
+                if at[o, a] > -0.5:
+                    gone = hit[at[o, a]] * 1.0
+        if gone > 0.5:
+            out[site[o]] = kind[o] + 1.0
+        else:
+            kind[k] = kind[o]
+            site[k] = site[o]
+            base[k] = base[o]
+            at[k] = at[o]
+            k = k + 1.0
+    return k
+
+# After event e: flag the sites to rescan and drop all events touching them. Dropped events
+# centred elsewhere are not rescanned; only a buried vacancy goes on the watch list instead.
+def post_selection_cleanup(p: ℝ, sites: ℝ[8], occ: ℝ[n], nb: ℝ[n, 16], todo: ℝ[n], watch: ℝ[n], kind: ℝ[e], site: ℝ[e], base: ℝ[e], at: ℝ[e, 8], ne: ℝ): ℝ:
+    out: ℝ[n] = zeros(len(occ))
+    for q: ℕ(len(occ)):
+        todo[q] = watch[q]
+        watch[q] = 0.0
+    todo[p] = 1.0
+    for a: ℕ(8):
+        s = sites[a]
+        if s > -0.5:
+            todo[s] = 1.0
+            for q: ℕ(16):
+                if nb[s, q] > -0.5:
+                    todo[nb[s, q]] = 1.0
+    k: ℝ = drop_processes_at(todo, out, kind, site, base, at, ne)
+    for q: ℕ(len(occ)):
+        if out[q] == 31.0:
+            if occ[q] + todo[q] < 0.5:
+                watch[q] = 1.0
+    return k
+
+# Empty sites in layers from bulk up to lcut have just become buried. Drop their events, and in
+# turn those of every site so affected, and queue all these sites.
+def recheck_newly_bulk(bulk: ℝ, lcut: ℝ, occ: ℝ[n], lay: ℝ[n], todo: ℝ[n], kind: ℝ[e], site: ℝ[e], base: ℝ[e], at: ℝ[e, 8], n0: ℝ): ℝ:
+    hit: ℝ[n] = zeros(len(occ))
+    ne: ℝ = n0 * 1.0
+    go: ℝ = 1.0
+    for q: ℕ(len(occ)):
+        if occ[q] < 0.5:
+            if lay[q] >= bulk:
+                if lay[q] < lcut:
+                    hit[q] = 1.0
+    for r: ℕ(n0 + 1.0):
+        if go > 0.5:
+            k = drop_processes_at(hit, hit, kind, site, base, at, ne)
+            if k == ne:
+                go = 0.0
+            ne = k
+    for q: ℕ(len(occ)):
+        if hit[q] > 0.5:
+            todo[q] = 1.0
+    return ne
+
+# Position in rate[0:ne] of the event drawn by u: how many cumulative rates lie strictly
+# below u * ktot, as np.searchsorted. Rates span 15 decades and are float32, so both sums
+# carry Neumaier's correction. ktot goes to out[0].
+# Python: LatticeKMC.bkl_algorithm, less the time step, which lkmc_run takes
+def bkl_algorithm(rate: ℝ[e], ne: ℝ, u: ℝ, out: ℝ[1]): ℝ:
+    c: ℝ = 0.0
+    d: ℝ = 0.0
+    x: ℝ = 0.0
+    sel: ℝ = 0.0
+    for r: ℕ(2):
+        x = u * (c + d)
+        c = 0.0
+        d = 0.0
+        for o: ℕ(ne):
+            y = rate[o]
+            t = c + y
+            if c > y:
+                d = d + ((c - t) + y)
+            else:
+                d = d + ((y - t) + c)
+            c = t
+            if r > 0:
+                if (c - x) + d < 0.0:
+                    sel = sel + 1.0
+    out[0] = c + d
+    return sel
+
+# Mean and spread of the column tops in nm, over the columns that hold an atom.
+# Python: System.surface_height
+def surface_height(lay: ℝ[n], top: ℝ[c], hw: ℝ[2]): ℝ:
+    m: ℝ = 0.0
+    a: ℝ = 0.0
+    b: ℝ = 0.0
+    for q: ℕ(len(top)):
+        if top[q] > -0.5:
+            m = m + 1.0
+            a = a + lay[top[q]]
+            b = b + lay[top[q]] ** 2.0
+    a = a / m
+    hw[0] = a * 0.13575
+    hw[1] = sqrt(abs(b / m - a * a)) * 0.13575
+    return hw[0]
+
+# Grow until the mean surface height reaches target, the lattice is full or ns steps are done.
+# occ is left in the final state.
+#
+#   nstart: substrate layers, of which the topmost may react
+#   pp, ph2: partial pressures in mTorr, of [SiH4, GeH4, CH3SiH3] and of H2. 0 = gas absent
+#   EN:     adsorption energies: energies(), or that with entries of your own, see neb_lkmc.phyk
+#   target: nm, measured as the reference does, with the bottom layer at 0
+#   depth:  Å below the highest atom at which vacancies count as buried; large = never
+#   U:      ℝ[2*ns] uniforms, two per step: event, then waiting time
+#
+# Returns growth rate nm/min, Ge %, total C %, substitutional C %, height nm, roughness nm,
+# time s, steps, interstitial C count. The reference raises where this returns early: when the
+# budget runs out (steps == ns), and when 1000 steps add no Si, Ge or C (growth rate 0).
+# Python: LatticeKMC.run and the results of the UniversalSiGeC... driver
+def lkmc_run(occ: ℝ[n], nx: ℝ, ny: ℝ, nz: ℝ, nstart: ℝ, T: ℝ, pp: ℝ[3], ph2: ℝ, w: ℝ[q], EN: ℝ[3, 13, 14, 3], target: ℝ, depth: ℝ, U: ℝ[u], ns: ℝ): ℝ[9]:
+    nc: ℝ = nx * ny
+    n: ℝ = nc * nz
+    sli: ℝ = (nstart - 1.0) * nc
+    nb: ℝ[n, 16] = get_sites(nx, ny, nz, shell_offsets())
+    lay: ℝ[n] = zeros(n)
+    col: ℝ[n] = zeros(n)
+    SP: ℝ[3, 8] = mol_species()
+    BD: ℝ[3, 8, 4] = mol_bonds()
+    G: ℝ[4, 3] = gas_table(T, pp, ph2, w)
+    KQ: ℝ[3, 182] = kq_table(T, w, EN)
+    Q: ℝ[16] = comp_index()
+    A: ℝ[2, 16, 16, 16] = pair_masks(pair_class())
+    PT: ℝ[12, 2, 16, 4, 4] = pair_table()
+    S: ℝ[12, 14, 3] = cluster_scores()
+    ptot: ℝ = (ph2 + sum(pp)) * 0.001
+    top: ℝ[c] = zeros(4 * nc)
+    todo: ℝ[n] = zeros(n)
+    watch: ℝ[n] = zeros(n)
+    kind: ℝ[e] = zeros(6 * n)
+    site: ℝ[e] = zeros(6 * n)
+    base: ℝ[e] = zeros(6 * n)
+    at: ℝ[e, 8] = zeros(6 * n, 8)
+    ne: ℝ = 0.0
+    bulk: ℝ = 0.0 - 1.0e9
+    rate: ℝ[e] = zeros(6 * n)
+    ktot: ℝ[1] = zeros(1)
+    hw: ℝ[2] = zeros(2)
+    cnt: ℝ[6] = zeros(6)
+    res: ℝ[9] = zeros(9)
+    go: ℝ = 1.0
+    t: ℝ = 0.0
+    lost: ℝ = 0.0
+    steps: ℝ = 0.0
+    cin: ℝ = 0.0
+    f: ℝ = 0.0
+    heavy: ℝ = 0.0
+    check: ℝ = 0.0
+    stall: ℝ = 0.0
+    for l: ℕ(nz):
+        for o: ℕ(nc):
+            todo[l * nc + o] = 1.0
+            lay[l * nc + o] = l
+            col[l * nc + o] = f * nc + o
+        f = f + 1.0
+        if f > 3.5:
+            f = 0.0
+    ok: ℝ = get_free_surface_site_ids(occ, col, top)
+    h0: ℝ = surface_height(lay, top, hw) * 1.0
+    for s: ℕ(ns):
+        if steps == check:
+            m = 0.0
+            for p: ℕ(n):
+                if abs(occ[p] - 2.0) < 1.5:
+                    m = m + 1.0
+            if m <= heavy:
+                go = 0.0
+                stall = 1.0
+            heavy = m
+            check = check + 1000.0
+        if go > 0.5:
+            high = lay[max(top)]
+            if high > nz - 1.5:
+                go = 0.0
+            if hw[0] >= target:
+                go = 0.0
+        if go > 0.5:
+            lcut = high - depth / 1.3575
+            if lcut > bulk:
+                ne = recheck_newly_bulk(bulk, lcut, occ, lay, todo, kind, site, base, at, ne)
+                bulk = lcut
+            ne = get_processes(todo, watch, occ, nb, lay, col, top, nx, ny, nz, sli, lcut, T, w, G, KQ, Q, A, PT, S, SP, BD, kind, site, base, at, ne)
+            if ne < 0.5:
+                go = 0.0
+            else:
+                ok = get_bkl_data(kind, base, rate, ne, nc, T, ptot, G, w)
+                e = bkl_algorithm(rate, ne, U[2 * s], ktot)
+                if execute_process(kind[e], site[e], at[e], occ, nb, lay, top, nx, ny, lcut, SP, BD) > 0.5:
+                    if kind[e] == 13.0:
+                        cin = cin + 1.0
+                    # 1e-37 only matters for a uniform of exactly 0, whose log is infinite.
+                    # Kahan sum: segregation steps are 1e13 times shorter than growth steps.
+                    # When every rate left is 0 the clock runs to infinity, as in the reference.
+                    y = (0.0 - log(U[2 * s + 1] + 1.0e-37)) / ktot[0] - lost
+                    z = t + y
+                    lost = 0.0
+                    if z < 1.0e30:
+                        lost = (z - t) - y
+                    t = z
+                steps = steps + 1.0
+                ne = post_selection_cleanup(site[e] * 1.0, at[e] * 1.0, occ, nb, todo, watch, kind, site, base, at, ne)
+                ok = get_free_surface_site_ids(occ, col, top)
+                ok = surface_height(lay, top, hw)
+    for p: ℕ(n):
+        cnt[occ[p]] = cnt[occ[p]] + 1.0
+    host: ℝ = cnt[1] + cnt[2] + cnt[3] - sli
+    if t * (1.0 - stall) > 0.0:
+        res[0] = (hw[0] - h0) / t * w[29] * 60.0
+    if host > 0.0:
+        res[1] = cnt[2] / (host + cin) * 100.0
+        res[2] = (cnt[3] + cin) / (host + cin) * 100.0
+        res[3] = cnt[3] / host * 100.0
+    res[4] = hw[0]
+    res[5] = hw[1]
+    res[6] = t
+    res[7] = steps
+    res[8] = cin
+    return res

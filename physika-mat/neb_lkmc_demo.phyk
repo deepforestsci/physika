@@ -1,0 +1,47 @@
+# From a bare surface to a grown film: MACE works out how SiH4 lands on Si(100) (placement, hot
+# MD until it breaks up, NEB), then a short LKMC run uses that in place of the shipped value.
+#
+#   CUDA_VISIBLE_DEVICES= physika neb_lkmc_demo.phyk
+
+from fire import fire_step, max_force
+from neb import band_force, neb_forces, offsets, lengths, idpp_interpolate
+from mace import mace_energy
+from aimd import S2_down, S2_up, Q_chain, sy_deltas, kinetic, nhc_energy
+from aimd_mace import maxwell_boltzmann, integrate_nhc, run_nhc_nvt_aimd
+from neb_mace import band_energies, relax, run_leg, run_neb
+from neb_lkmc import calculate_lkmc_barriers, set_energies
+from surf_chem import lookup, distances, get_surface, get_system, generate_contact_state, check_if_dissociated_by_distance, estimated_adsorption_ebarr
+from lkmc_tables import shell_offsets, mol_species, mol_bonds, mol_mass, mol_natoms, mol_positions, energies, comp_index, pair_class, pair_table, cluster_scores, weights_vives
+from lkmc_surface import surface_state, pair_masks
+from lkmc_rates import ads_kq, ads_rate, calculate_precursor_tooling, h2_barrier, desorption_rate, get_segregation_model
+from lkmc_adsorb import get_sites, is_site_available, find_embedding, get_start_idx, get_second_site
+from lkmc_remove import get_process_indices, get_free_surface_site_ids, find_bare_surface_target
+from lkmc import get_si_100_lattice_3d, lkmc_run
+
+# The bare lattice, 5x5 with 3 filled layers of 25 in a box of 12, and its empty site 75
+occ: ℝ[300] = get_si_100_lattice_3d(5.0, 5.0, 12.0, 3.0)
+nb = get_sites(5.0, 5.0, 12.0, shell_offsets())
+
+# Chemisorption, desorption, contact and overall energy, kcal/mol, one row of B per trial. dcmat
+# takes 5 trials of up to 10 MD runs of 1000 steps, 50 images per leg and 50 relaxation steps.
+physika.seed(4)
+U: ℝ[10, 4] ~ 𝒰(0.0, 1.0, 10, 4)
+ξ: ℝ[10, 24, 3] ~ 𝒩(0.0, 1.0, 10, 24, 3)
+B: ℝ[1, 4] = zeros(1, 4)
+B[0] = estimated_adsorption_ebarr("neb_lkmc_demo", occ, nb, 75.0, 5.0, 5.0, 12.0, 0.0, U, ξ, 100.0, 4.0, 10.0, 1.0)
+B
+
+# The surface state of that site, which is the entry of the table to replace
+lay: ℝ[300] = zeros(300)
+for p: ℕ(25):
+    lay[75 + p] = 3.0
+s = surface_state(occ, nb, lay, 75.0, 12.0, comp_index(), pair_masks(pair_class()), pair_table(), cluster_scores())
+EN = energies()
+t = set_energies(EN, 0.0, s, B)
+
+# As in lkmc_demo.phyk
+pp: ℝ[3] = [30.0, 1.8, 0.6551]
+w: ℝ[30] = weights_vives()
+physika.seed(42)
+W: ℝ[600] ~ 𝒰(0.0, 1.0, 600)
+lkmc_run(occ, 5.0, 5.0, 12.0, 3.0, 823.15, pp, 10000.0, w, EN, 0.6, 1000.0, W, 300.0)

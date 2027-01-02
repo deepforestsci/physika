@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nose-Hoover Chain NVT</title>
+<script>
+MathJax = {
+  tex: { inlineMath: [['\\(', '\\)']], displayMath: [['$$', '$$']] },
+  options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre'] }
+};
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.min.js" id="MathJax-script" async></script>
+<style>
+:root{
+  --bg:#fbfaf8; --fg:#1c1b19; --muted:#5f5b54; --rule:#e2ded7;
+  --card:#ffffff; --accent:#8a5a2b; --code-bg:#f4f1ec; --ok:#2f6b3f; --bad:#9c3b2e;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#16151a; --fg:#eceae6; --muted:#a5a09a; --rule:#2e2c33;
+    --card:#1d1c22; --accent:#d8a26a; --code-bg:#24232a; --ok:#86c79a; --bad:#e08b7a;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#16151a; --fg:#eceae6; --muted:#a5a09a; --rule:#2e2c33;
+  --card:#1d1c22; --accent:#d8a26a; --code-bg:#24232a; --ok:#86c79a; --bad:#e08b7a;
+}
+*{box-sizing:border-box}
+body{margin:0; background:var(--bg); color:var(--fg);
+  font:16px/1.65 ui-serif, Georgia, "Times New Roman", serif; -webkit-font-smoothing:antialiased}
+.wrap{max-width:62rem; margin:0 auto; padding:3.5rem 16px 6rem}
+header{border-bottom:1px solid var(--rule); padding-bottom:1.5rem; margin-bottom:2.5rem}
+h1{font-size:clamp(1.8rem,4vw,2.6rem); line-height:1.15; margin:0 0 .4rem; letter-spacing:-.01em}
+.sub{color:var(--muted); font-size:1.02rem; margin:0}
+h2{font-size:1.35rem; margin:3rem 0 .9rem; padding-top:1.4rem; border-top:1px solid var(--rule)}
+h2:first-of-type{border-top:0; padding-top:0}
+h3{font-size:1.05rem; margin:1.8rem 0 .5rem; color:var(--accent)}
+p{margin:.8rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.88em}
+code{background:var(--code-bg); padding:.12em .36em; border-radius:4px}
+pre{background:var(--code-bg); padding:1rem 1.1rem; border-radius:8px; overflow-x:auto;
+  border:1px solid var(--rule); line-height:1.5}
+pre code{background:none; padding:0}
+table{border-collapse:collapse; width:100%; margin:1.1rem 0; font-size:.93rem}
+th,td{text-align:left; padding:.55rem .7rem; border-bottom:1px solid var(--rule); vertical-align:top}
+th{font-weight:600; color:var(--muted); font-size:.82rem; text-transform:uppercase; letter-spacing:.04em}
+.card{background:var(--card); border:1px solid var(--rule); border-left:3px solid var(--accent);
+  padding:1rem 1.2rem; border-radius:6px; margin:1.4rem 0}
+.card.ok{border-left-color:var(--ok)}
+.card.bad{border-left-color:var(--bad)}
+.card p:first-child{margin-top:0}
+.card p:last-child{margin-bottom:0}
+.lbl{font:600 .72rem/1 ui-sans-serif,system-ui,sans-serif; letter-spacing:.07em;
+  text-transform:uppercase; color:var(--muted); display:block; margin-bottom:.5rem}
+.mjx-container{overflow-x:auto; overflow-y:hidden; max-width:100%}
+ul,ol{padding-left:1.4rem} li{margin:.35rem 0}
+.small{font-size:.82rem; color:var(--muted)}
+.num{font-variant-numeric:tabular-nums}
+.fig{margin:1.6rem 0}
+.fig svg{max-width:100%; height:auto; display:block; margin:0 auto}
+.cap{color:var(--muted); font-size:.88rem; margin-top:.6rem; text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Nosé-Hoover chain NVT</h1>
+  <p class="sub">What <code>aimd.phyk</code> integrates and how it was checked. Notation and
+  equation numbers follow Shinohara, <em>Conserved quantities and ensemble measure for
+  Martyna-Tobias-Klein barostats with restricted cell degrees of freedom</em>,
+  arXiv:2603.24061v1, Appendix A — the implementation note that ASE's
+  <code>nose_hoover_chain</code> docstring points at. That module is what
+  <code>dcmat_aimd_utils.run_nhc_nvt_aimd</code> runs. Underlying theory: Martyna, Klein &amp;
+  Tuckerman (1992) and Tuckerman, <em>Statistical Mechanics</em> (2010); Suzuki-Yoshida
+  composition from Yoshida (1990).</p>
+</header>
+
+<h2>1. Why this one needs no gradient estimator</h2>
+
+<p>The kMC of <code>kmc.phyk</code> needed a score-function estimator because its trajectory was
+a sequence of categorical draws: the selected index was built from <code>abs</code>-based
+indicators with exactly zero derivative, so backpropagation returned nothing at all.</p>
+
+<p>This integrator is the opposite case. Every operation in it is <code>exp</code>,
+<code>*</code> or <code>+</code>. The map from inputs to final state is smooth, so plain
+backpropagation through the trajectory is exact and no estimator is needed. The gate checks
+this directly: <code>grad</code> of \(\sum q_{\text{final}}\) with respect to \(q_0\) after
+five MD steps agrees with central differences to <code class="num">9e-8</code>.</p>
+
+<div class="card ok">
+<span class="lbl">The rule that matters in practice</span>
+<p>A differentiation target must be a top-level variable that is <strong>never reassigned</strong>.
+The MD loop rebinds <code>q</code>, <code>p</code>, <code>pe</code> and <code>eta</code> every
+step, so after the loop those names hold the final tensors and the originals are unreachable.
+Keep <code>q0</code> and <code>p0</code> as separate leaves and copy them in.</p>
+</div>
+
+<h2>2. The equations</h2>
+
+<p>\(N\) particles in \(d\) dimensions have \(N_f=dN\) physical degrees of freedom, coupled
+to a chain of \(M\) thermostats. Equations (A1a), (A1b) and (A2a)-(A2d) of the note:</p>
+
+$$\dot r_i=\frac{p_i}{m_i},\qquad
+\dot p_i = F_i - \frac{p_{\eta_1}}{Q_1}p_i ,
+\qquad
+\dot\eta_j=\frac{p_{\eta_j}}{Q_j},$$
+
+$$\dot p_{\eta_j}=G_j-\frac{p_{\eta_{j+1}}}{Q_{j+1}}p_{\eta_j}\;(j<M),
+\qquad \dot p_{\eta_M}=G_M .$$
+
+<p>The driving forces are Eqs. (12a) and (12b). The first link feels the departure from
+equipartition; each later link thermostats the one before it:</p>
+
+$$G_1=\sum_{i=1}^{N}\frac{p_i^2}{m_i}-N_fkT,
+\qquad
+G_j=\frac{p_{\eta_{j-1}}^2}{Q_{j-1}}-kT\quad(j=2,\dots,M).$$
+
+<p>The masses set the response time \(\tau\), Eqs. (13a) and (13b):</p>
+
+$$Q_1=N_fkT\,\tau^2,\qquad Q_j=kT\,\tau^2\;(j\ge 2).$$
+
+<p>ASE takes \(N_f=dN\) with no constraint count, so no centre-of-mass correction is applied
+here either, even though the driver calls <code>Stationary</code> at setup.</p>
+
+<div class="card">
+<span class="lbl">Indexing</span>
+<p>The note indexes the chain \(j=1,\dots,M\); the code indexes \(0,\dots,M-1\). So
+\(\eta_1,p_{\eta_1},Q_1,G_1\) are <code>η[0]</code>, <code>pη[0]</code>, <code>Q[0]</code> and
+the \(j=0\) branch, and \(\eta_M\) is <code>η[M-1]</code>. Comments in the file name the
+note's index; the code uses the shifted one.</p>
+</div>
+
+<h3>The conserved quantity</h3>
+
+<p>The dynamics are not Hamiltonian, but they conserve the energy-like quantity (A3),</p>
+
+$$H' := \mathcal H(r,p) + \sum_{j=1}^{M}\frac{p_{\eta_j}^2}{2Q_j}
++ N_fkT\,\eta_1 + kT\,\eta_c,
+\qquad \eta_c:=\sum_{j=2}^{M}\eta_j ,$$
+
+<p>which is the sharpest single check that the integrator is right. Two further invariants from
+the note are implemented and tested. Without external forces the total momentum
+\(P=\sum_i p_i\) gives the momentum-like constant (A4), and the measure \(e^{-w}dx\) is
+conserved along the trajectory with metric factor (A6):</p>
+
+$$K(x):=P\,e^{\eta_1},
+\qquad
+e^{-w}=\exp\!\left(N_f\eta_1+\eta_c\right).$$
+
+<p>Note that \(\eta\) appears only in these three — it never acts back on the dynamics. That
+is what lets the whole propagator factor into single-output functions, which matters because a
+Physika function returns one value.</p>
+
+<h2>3. The factorisation</h2>
+
+<p>The Liouville operator splits as \(i\mathcal L=i\mathcal L_{\rm NHC}+i\mathcal L_1+i\mathcal L_2\),
+Eq. (A7), with \(i\mathcal L_1\) moving positions and \(i\mathcal L_2\) kicking momenta. The
+second-order Trotter factorisation (A8) is applied right to left:</p>
+
+$$e^{i\mathcal L\Delta t}=
+e^{i\mathcal L_{\rm NHC}\frac{\Delta t}{2}}\,
+e^{i\mathcal L_2\frac{\Delta t}{2}}\,
+e^{i\mathcal L_1\Delta t}\,
+e^{i\mathcal L_2\frac{\Delta t}{2}}\,
+e^{i\mathcal L_{\rm NHC}\frac{\Delta t}{2}}+\mathcal O(\Delta t^3).$$
+
+<p>The middle three are ordinary velocity Verlet in momentum form. The thermostat propagator is
+composed from \(n\) sub-steps of the fourth-order kernel \(S_4^{\rm NHC}=\prod_{\alpha=1}^{3}
+S_2^{\rm NHC}(\delta_\alpha)\), Eq. (A10). Reading the symmetric kernel \(S_2^{\rm NHC}\) of
+Eq. (A11) right to left gives four pieces, each returning exactly one array:</p>
+
+<pre><code>pη = S2_down(pη, p, ...)          # j = M down to 1
+η  = η_update(η, pη, Q, δ, M)     # ∏ⱼ exp(δ pηⱼ/Qⱼ ∂/∂ηⱼ)
+p  = p_rescale(p, pη, Q, δ, nat)  # ∏ᵢ exp(-δ pη₁/Q₁ pᵢ·∂/∂pᵢ)
+pη = S2_up(pη, p, ...)            # j = 1 up to M, at the rescaled p</code></pre>
+
+<p>By the identity (A12), \(\exp(cx\,\partial_x)f(x)=f(xe^{c})\), the particle factors are a
+single scalar multiply \(p_i\leftarrow p_ie^{-\delta p_{\eta_1}/Q_1}\) — the thermostat only
+ever scales momenta, never shifts them. The ascending sweep must run after it, since its
+\(G_1\) is evaluated at the rescaled momenta; that is what makes the kernel symmetric.</p>
+
+<p>One link of \(S_2^{\rm NHC}\) is a pair of quarter-step scalings around a half-step kick:</p>
+
+$$p_{\eta_j}\leftarrow
+\left(p_{\eta_j}e^{-\frac{\delta}{4}\frac{p_{\eta_{j+1}}}{Q_{j+1}}}
++\frac{\delta}{2}G_j\right)e^{-\frac{\delta}{4}\frac{p_{\eta_{j+1}}}{Q_{j+1}}} .$$
+
+<h3>Branches without <code>if</code></h3>
+
+<p>Two conditionals appear inside the per-link update. A function-level <code>if/else</code> in
+Physika lowers to <code>torch.where</code>, which evaluates both arms, so both are folded into
+indicators instead:</p>
+
+<pre><code>nxt = [j &lt; M]   gates the scaling by the next link, and clamps the index
+fst = [j = 1]   selects G₁ over Gⱼ</code></pre>
+
+<p>The last link \(j=M\) has no next link, which matches the bare
+\(\exp(\tfrac{\delta}{2}G_M\partial_{p_{\eta_M}})\) factors sitting outside the product in
+(A11). The index clamp is the point worth noticing: <code>jn = j + nxt</code> leaves the last
+link reading its own slot, whose contribution is then multiplied by zero.</p>
+
+<h2>4. A defect in the reference</h2>
+
+<div class="card bad">
+<span class="lbl">ASE's <code>tloop</code> changes the physics</span>
+<p><code>NoseHooverChainThermostat.integrate_nhc</code> scales each Suzuki-Yoshida sub-step by
+<code>delta / len(FOURTH_ORDER_COEFFS)</code> — always <code>delta/3</code> — while looping
+<code>tloop</code> times. The thermostat therefore propagates for \(n_c\Delta t/6\) instead of
+\(\Delta t/2\), and is correct only at <code>tloop = 3</code>.</p>
+</div>
+
+<p>The implementation note its own docstring cites says otherwise. Equation (A10) defines
+\(n\) as the number of sub-steps per half time step and sets the sub-step length to</p>
+
+$$e^{i\mathcal L_{\rm NHC}\frac{\Delta t}{2}}
+=\left(e^{i\mathcal L_{\rm NHC}\frac{\Delta t}{2n}}\right)^{n},
+\qquad
+S_4^{\rm NHC}\!\left(\frac{\Delta t}{2n}\right):=\prod_{\alpha=1}^{3}
+S_2^{\rm NHC}\!\left(x_\alpha\frac{\Delta t}{2n}\right),
+\qquad
+\boxed{\;\delta_\alpha:=x_\alpha\frac{\Delta t}{2n}\;}$$
+
+<p>so the divisor is \(n\), and since \(\sum_\alpha x_\alpha=1\) the \(n\) repeats compose to
+exactly \(\Delta t/2\). ASE divides by 3 instead. <strong>The code contradicts the note it
+points at.</strong></p>
+
+<p>The consequence is observable, because <code>tloop</code> is documented as “the number of
+sub-steps in thermostat integration” — a numerical refinement the trajectory must not depend
+on. It does. Four hundred steps of the same system, started hot:</p>
+
+<table>
+<tr><th><code>tloop</code></th><th>1</th><th>2</th><th>3</th><th>6</th><th>9</th></tr>
+<tr><td>mean T, ASE as shipped</td><td class="num">270</td><td class="num">172</td><td class="num">147</td><td class="num">344</td><td class="num">290</td></tr>
+<tr><td>mean T, dividing by <code>tloop</code></td><td class="num">146.83</td><td class="num">146.83</td><td class="num">146.83</td><td class="num">146.83</td><td class="num">146.83</td></tr>
+</table>
+
+<p>With the note's divisor every value of <code>tloop</code> gives an identical trajectory to
+the digits printed, which is exactly what a refinement parameter should do. The shipped
+<code>tloop = 3</code> column matches the corrected rows, because that is the one value where
+\(n\) and 3 coincide — itself a confirmation of the diagnosis.</p>
+
+<p><strong>The production driver runs <code>tloop = 2</code></strong>, so its thermostat
+propagates two thirds of the intended interval. <code>sy_deltas</code> therefore takes the
+divisor as an explicit argument: pass <code>n</code> for Eq. (A10), or <code>3.0</code> to
+reproduce ASE bit for bit. The gate runs both, and the port defaults to neither — the caller
+chooses.</p>
+
+<h2>5. Forces, and where MACE plugs in</h2>
+
+<p>The gate's potential is one harmonic well per atom. That is a fixture, not physics: it is
+exactly representable in both Physika and ASE, so any disagreement in the trajectory is
+unambiguously the integrator rather than a force-field mismatch.</p>
+
+<p>Real forces come from MACE, already written in Physika as
+<code>tasks/MACE/mace_tutorial.phyk</code>'s <code>mace_energy(positions, numbers)</code>. The
+interface is the negative energy gradient:</p>
+
+<pre><code>def harmonic_forces_ad(q, anc, kspr, nn):
+    e  = harmonic_energy(q, anc, kspr, nn)
+    gq = grad(e, q)
+    return -gq</code></pre>
+
+<p>The gate checks this route against the analytic forces and finds them identical, and checks
+that a second gradient flows <em>through</em> it — <code>grad</code> of a force sum back to
+\(q_0\) returns \(-k_i\) per component, as it must. So differentiating a trajectory whose
+forces are themselves an autograd result works, which is what a learned potential requires.</p>
+
+<div class="card">
+<span class="lbl">One language constraint found here</span>
+<p>Codegen attaches <code>.requires_grad_(True)</code> only to variables that appear as a
+<code>grad()</code> target <em>in the same file</em>. A <code>grad</code> inside an imported
+function cannot make the caller's tensor differentiable, so a program using autograd forces
+must also contain a top-level <code>grad</code> on an upstream leaf. Inside the MD loop this is
+automatic, since <code>q</code> is derived from <code>q0</code>.</p>
+</div>
+
+<h2>6. What the gate checks</h2>
+
+<table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>thermostat masses, Suzuki-Yoshida sub-steps, kinetic energy, temperature</td><td>reldev &lt; 1e-7</td></tr>
+<tr><td>autograd forces vs analytic</td><td>exact</td></tr>
+<tr><td>trajectory vs ASE: \(q\), \(p\), \(\eta\), \(p_\eta\)</td><td>reldev ~1e-7 at 1, 5 and 20 steps</td></tr>
+<tr><td>\(H'\) vs ASE's <code>get_conserved_energy</code>, and its drift</td><td>agrees; drift 7e-4 over 20 steps</td></tr>
+<tr><td>gradient through the trajectory vs central differences</td><td>reldev 1.3e-7</td></tr>
+<tr><td><code>tloop</code> invariance with the note's divisor</td><td>5.0e-8, against 7.9e-4 as shipped</td></tr>
+<tr><td>\(K=Pe^{\eta_1}\) conserved without external forces, (A4)</td><td>reldev 8.9e-7 over 30 steps</td></tr>
+<tr><td>metric factor \(e^{-w}\) is 1 at \(t=0\), (A6)</td><td>exact</td></tr>
+</table>
+
+<p>Physika computes in float32 and ASE in float64, so agreement is reported as a relative
+deviation and expected at float32 noise. The trajectory test runs at several lengths, so a
+drift that grew with step count — the signature of a wrong integrator — would show rather than
+hide inside a loose tolerance.</p>
+
+<h2>7. Limits</h2>
+
+<ul>
+<li><strong>Forces in the gate are harmonic.</strong> Wiring <code>mace_energy</code> in end to
+end is a separate piece of work; what is proven here is the integrator and the
+<code>-grad(E, q)</code> interface it needs.</li>
+<li><strong>No constraints.</strong> ASE applies RATTLE in the velocity-Verlet part for
+constrained systems. Nothing here does, which matches the driver, since it passes no
+constraints.</li>
+<li><strong>No periodic boundaries in the fixture.</strong> The integrator never touches the
+cell; <code>lattice_v2.phyk</code> already has minimum-image machinery if a periodic potential
+needs it.</li>
+<li><strong>NVT only.</strong> ASE's <code>IsotropicMTKNPT</code> in the same module adds a
+barostat; it is not ported.</li>
+</ul>
+
+<p class="small">Gate: <code>verify_aimd.py</code>, with <code>--quick</code> for a short run.</p>
+
+</div>
+</body>
+</html>

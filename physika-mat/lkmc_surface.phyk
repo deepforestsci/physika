@@ -1,0 +1,64 @@
+# Classification of an empty site's surroundings, the Physika side of predict_adsorption_ediff
+# (epitaxy_suite/lkmc_rate_models.py): get_surface + SOAP + scaler + PCA + nearest centroid.
+#
+# On this lattice each principal component is a constant plus a sum over pairs of occupied
+# neighbour slots of a table value set by the composition, the geometry class of the pair and
+# its two species. export_lkmc_tables.py derives and checks those tables. The pairs are summed
+# with one batched matrix product, since a loop over up to 136 of them costs milliseconds.
+
+# Slot pairs of each geometry class: A[h, c, a, b] = 1 when slots a <= b form a pair of class c
+# at layer parity h. Build it once per run, from pair_class().
+def pair_masks(K: ℝ[2, 16, 16]): ℝ[2, 16, 16, 16]:
+    A: ℝ[2, 16, 16, 16] = zeros(2, 16, 16, 16)
+    c: ℝ = 0.0
+    for h: ℕ(2):
+        for a: ℕ(16):
+            for b: ℕ(16):
+                c = K[h, a, b]
+                if c > -0.5:
+                    A[h, c, a, b] = 1.0
+    return A
+
+# comp * 14 + cluster of the empty site p; energies()[m, comp, cluster] holds its energies.
+# Compositions the reference has no model for share comp = 12, cluster 0, where it falls back.
+#
+#   nz: number of layers; diamond100 stacks from the top, so the parity is that of lay - nz
+#   Q:  comp_index()
+#   A:  pair_masks(pair_class())
+#   T:  pair_table()
+#   S:  cluster_scores()
+# Python: the classification in predict_adsorption_ediff
+def surface_state(occ: ℝ[n], nb: ℝ[n, 16], lay: ℝ[n], p: ℝ, nz: ℝ, Q: ℝ[16], A: ℝ[2, 16, 16, 16], T: ℝ[12, 2, 16, 4, 4], S: ℝ[12, 14, 3]): ℝ:
+    Y: ℝ[1, 16, 4] = zeros(1, 16, 4)
+    Yt: ℝ[1, 4, 16] = zeros(1, 4, 16)
+    has: ℝ[4] = zeros(4)
+    V: ℝ[16, 4, 4] = zeros(16, 4, 4)
+    q: ℝ = 0.0
+    s: ℝ = 0.0
+    w: ℝ[3, 1] = [[0.0], [0.0], [1.0]]
+    D: ℝ[14, 1] = zeros(14, 1)
+    best: ℝ = 0.0
+    out: ℝ = 0.0
+    # The language has no modulo: 0.25 or 1.25, which truncates to index 0 or 1.
+    h: ℝ = 0.75 - 0.5 * cos(3.14159265 * (lay[p] - nz))
+    for a: ℕ(16):
+        q = nb[p, a]
+        if q > -0.5:
+            s = occ[q] - 1.0
+            if s > -0.5:
+                Y[0, a, s] = 1.0
+                Yt[0, s, a] = 1.0
+                has[s] = 1.0
+    q = Q[has[0] + 2.0 * has[1] + 4.0 * has[2] + 8.0 * has[3]]
+    out = q * 14.0
+    if q < 11.5:
+        V = Yt @ A[h] @ Y
+        w[0, 0] = sum(T[q, 0] * V)
+        w[1, 0] = sum(T[q, 1] * V)
+        D = S[q] @ w
+        best = D[0, 0]
+        for k: ℕ(14):
+            if D[k, 0] < best:
+                best = D[k, 0]
+                out = q * 14.0 + k
+    return out

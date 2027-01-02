@@ -1,0 +1,41 @@
+from fire import fire_step, max_force
+from neb import band_force, neb_forces, offsets, lengths, idpp_interpolate
+from mace import mace_energy
+from neb_mace import band_energies, relax
+
+# Relaxes both ends and the band of m images between them; returns the energies along it, eV
+def run(start: ℝ[n, 3], end: ℝ[n, 3], m: ℝ, z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], free: ℝ[n], fmax: ℝ, steps: ℝ): ℝ[m]:
+    r: ℝ[m, n, 3] = zeros(m, len(z), 3)
+    r[0] = start
+    r[m - 1] = end
+    relax(r[0:1], z, cell, pbc, free, 0.02, steps, 0.0)
+    relax(r[m - 1:m], z, cell, pbc, free, 0.02, steps, 0.0)
+    idpp_interpolate(r, free, 0.0)
+    E: ℝ[m] = zeros(m)
+    F: ℝ[m, n, 3] = 0.0 * r
+    v: ℝ[m, n, 3] = 0.0 * r
+    st: ℝ[3] = [0.1, 0.1, 0.0 - 1.0]
+    f = fmax
+    for s: ℕ(steps):
+        if f >= fmax:
+            band_energies(r, F, E, z, cell, pbc, free)
+            neb_forces(r, F, E, 0.0)
+            f = band_force(F)
+            print("FIRE: {:4d} {:15.6f} {:15.6f}".format(s, E.max().item(), f.item()))
+            if f >= fmax:
+                fire_step(r, v, F, st)
+    return E
+
+# ammonia, and the same molecule turned inside out
+start: ℝ[4, 3] = [[0.0, 0.0, 0.0], [0.94, 0.0, 0.38], [-0.47, 0.814, 0.38], [-0.47, -0.814, 0.38]]
+end: ℝ[4, 3] = [[0.0, 0.0, 0.76], [0.94, 0.0, 0.38], [-0.47, 0.814, 0.38], [-0.47, -0.814, 0.38]]
+z: ℝ[4] = [7.0, 1.0, 1.0, 1.0]
+cell: ℝ[3, 3] = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
+pbc: ℝ[3] = [0.0, 0.0, 0.0]
+free: ℝ[4] = [1.0, 1.0, 1.0, 1.0]
+
+# Energies along the path, then the barrier, eV
+E: ℝ[9] = run(start, end, 9.0, z, cell, pbc, free, 0.05, 200.0)
+E
+max(E) - E[0]
+

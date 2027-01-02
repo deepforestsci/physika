@@ -1,0 +1,27 @@
+from mace import mace_energy, mace_forces
+from fire import fire_step, max_force
+
+def relax(r: ℝ[n, 3], z: ℝ[n], cell: ℝ[3, 3], pbc: ℝ[3], fmax: ℝ, steps: ℝ): ℝ[n, 3]:
+    st: ℝ[3] = [0.1, 0.1, 0.0 - 1.0]
+    v: ℝ[n, 3] = 0.0 * r
+    f = fmax
+    for s: ℕ(steps):
+        if f >= fmax:
+            F = mace_forces(r, z, cell, pbc)
+            f = max_force(F)
+            E = mace_energy(r, z, cell, pbc)
+            print("FIRE: {:4d} {:15.6f} {:15.6f}".format(s, E.item(), f.item()))
+            if f >= fmax:
+                fire_step(r, v, F, st)
+    return r
+
+# 8-atom silicon cell, as bulk("Si", cubic=True)
+a: ℝ = 5.43
+r: ℝ[8, 3] = [[0.0, 0.0, 0.0], [0.25, 0.25, 0.25], [0.0, 0.5, 0.5], [0.25, 0.75, 0.75], [0.5, 0.0, 0.5], [0.75, 0.25, 0.75], [0.5, 0.5, 0.0], [0.75, 0.75, 0.25]]
+z: ℝ[8] = [14.0, 14.0, 14.0, 14.0, 14.0, 14.0, 14.0, 14.0]
+cell: ℝ[3, 3] = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]]
+pbc: ℝ[3] = [1.0, 1.0, 1.0]
+physika.seed(42)
+ξ: ℝ[8, 3] ~ 𝒩(0.0, 1.0, 8, 3)
+relax(a * r + 0.1 * ξ, z, cell, pbc, 0.05, 200.0)
+

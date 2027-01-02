@@ -1,0 +1,112 @@
+# LKMC rate models: how fast each process of the epitaxy lattice KMC runs.
+# Physika port of lkmc_rate_models.py and of the constants fixed in epitaxy.py
+# (epitaxy_suite). Pure scalar functions: they know the local environment only through
+# energies and neighbour counts.
+#
+# Float32: exponents are formed in kcal/mol or eV with molar constants and combined before
+# exp(), so no 1e-38 intermediates occur. A branching ratio below 1e-38 flushes to 0.
+#
+# Parameters shared across this file, not repeated per function:
+#   T:     temperature, K
+#   mass:  molecular mass, g/mol
+#   w:     ℝ[30] fitted weights, in EpitaxyWeights.weight_names order:
+#          0 w1  1 w2  2-4 wdt wgt wct  5 wph2  6-8 wdp0-2  9-11 wgp0-2  12-14 wcp0-2
+#          15 w_cross_ge  16 w_cross_c  17 wh_g  18 w_gamma  19 w_ge_scale_ad
+#          20 w_ge_scale_des  21 w_c_scale_ad  22 w_c_scale_des  23 delta_e_desorp
+#          24 w_in_c_ebarr  25 w_cross_ge_exp  26 ge_count_exp  27 c_count_exp
+#          28 w_cross_c_exp  29 w_global
+#   nge, nc: Ge and C atoms in the surface: the site itself and its neighbours
+
+# Surface consumption velocity in m/s: thermal strike over the contact barrier, times the
+# branching between chemisorption and desorption. Energies in kcal/mol. The entropy ratio
+# 15 * 10^(gamma (natoms/5 - 1)) penalises bulky precursors. Zero e_chem and e_des means no
+# branching at all, which is how H2 uses it (natoms and gamma are then ignored).
+#
+#   trans: transmission coefficient, 0.5 for the precursors and 0.1 for H2
+# Python: calculate_adsorption_rate_v4, the part fixed for a run
+def ads_kq(T: ℝ, mass: ℝ, natoms: ℝ, gamma: ℝ, e_chem: ℝ, e_des: ℝ, e_con: ℝ, trans: ℝ): ℝ:
+    RT: ℝ = 0.00198720426 * T
+    ec: ℝ = (abs(e_con) + e_con) * 0.5
+    S: ℝ = 15.0 * 10.0 ** (gamma * (natoms / 5.0 - 1.0))
+    br: ℝ = 1.0 / (1.0 + S * exp((e_chem - e_des) / RT))
+    if abs(e_chem) + abs(e_des) == 0.0:
+        br = 1.0
+    return trans * br * sqrt(8314.46262 * T / (6.283185307 * mass)) * exp(0.0 - ec / RT)
+
+# Events per second on one site when a fraction theta of the surface competes for the gas:
+# boundary-layer depletion, then ideal-gas flux over the 14.7424 Å^2 site.
+#
+#   p_torr: precursor partial pressure. For H2 it already includes w[5] (wph2)
+#   ptot_torr: total pressure
+#   bt:     tooling factor; 1/w[0] for H2
+#   hg:     mass-transfer constant w[17]
+# Python: _rate_fn in calculate_adsorption_rate_v4
+def ads_rate(kq: ℝ, theta: ℝ, T: ℝ, mass: ℝ, p_torr: ℝ, ptot_torr: ℝ, bt: ℝ, hg: ℝ): ℝ:
+    ps: ℝ = ptot_torr
+    if ptot_torr < 0.000001:
+        ps = 0.000001
+    # 2.45400504e13 = 1 / sqrt(1e-3 / NA), and 20 Torr is the transport reference pressure
+    h: ℝ = hg * 24540050448196.0 / sqrt(mass) * (T / 300.0) ** 1.5 * 20.0 / ps
+    # 1.4236e6 = 133.322 Pa/Torr * 14.7424e-20 m^2 / kB
+    return bt * kq * 1423595.898 * p_torr / T / (1.0 + kq * theta / h)
+
+# Tooling factor of precursor m: Arrhenius and power-law pressure corrections over w1, with
+# the gas-phase coupling (Ge accelerates Si, C suppresses Si and Ge). 0 for an absent gas.
+#
+#   pp: partial pressures of the Si, Ge and C precursors, mTorr
+def calculate_precursor_tooling(m: ℝ, T: ℝ, pp: ℝ[3], w: ℝ[q]): ℝ:
+    rg: ℝ = 0.0
+    rc: ℝ = 0.0
+    if pp[0] > 0.0:
+        rg = pp[1] / pp[0]
+        rc = pp[2] / pp[0]
+    x: ℝ = 1.0
+    if m < 1.5:
+        x = exp(0.0 - w[16] * rc ** w[28])
+    if m < 0.5:
+        x = x * (1.0 + w[15] * rg ** w[25])
+    if pp[m] == 0.0:
+        x = 0.0
+    a: ℝ = 6.0 + 3.0 * m
+    return x * exp(0.0 - w[2.0 + m] / (0.00008617333262 * T)) * w[a + 2.0] * (w[a] * pp[m]) ** w[a + 1.0] / w[0]
+
+# H2 adsorption barrier, kcal/mol. Presence of Ge or C scales it; both together cancel.
+# Python: the barrier in H2AdsorptionModel.__call__
+def h2_barrier(nge: ℝ, nc: ℝ, w: ℝ[q]): ℝ:
+    e: ℝ = 17.3
+    if nge > 0.0:
+        e = 17.3 * w[19]
+    if nc > 0.0:
+        e = 17.3 * w[21]
+    if nge * nc > 0.0:
+        e = 17.3
+    return e
+
+# Desorption rate, 1/s. Channels: 0 [H,Cl], 1 [H,H], 2 [Cl,Cl,Si], 3 [C] (interstitial
+# kick-out). Only 0 and 1 feel the neighbours, and only when Ge and C are not both there.
+# k0 goes inside exp(): the bare Boltzmann factor underflows for a C-raised barrier at 500 C.
+# Python: DesorptionModel.__call__ and get_general_desorption_rate
+def desorption_rate(ch: ℝ, T: ℝ, nge: ℝ, nc: ℝ, w: ℝ[q]): ℝ:
+    A: ℝ[4] = [4.0e18, 8.606e16, 4.758e15, 0.0]
+    E: ℝ[4] = [3.1, 2.48, 2.91, 0.0]
+    e: ℝ = E[ch] + w[23]
+    k0: ℝ = A[ch] / w[1]
+    x: ℝ = 1.0
+    if nge > 0.0:
+        x = w[20] ** (nge ** w[26])
+    if nc > 0.0:
+        x = w[22] ** (nc ** w[27])
+    if nge * nc > 0.0:
+        x = 1.0
+    if ch < 1.5:
+        e = e * x
+    if ch > 2.5:
+        e = w[24]
+        k0 = 20836619120.0 * T
+    return exp(log(k0) - e / (0.00008617333262 * T))
+
+# Buried H, Cl and vacancies swap with a bare surface atom above them at kT/h exp(-E/kT). The reference divides 0.57 by 23.06
+# as if it were kcal/mol, so the barrier in effect is 0.025 eV. Kept, to match its rates.
+# Python: get_segregation_model, but this returns the rate, not a function
+def get_segregation_model(T: ℝ): ℝ:
+    return 20836619120.0 * T * exp(0.0 - 0.57 / 23.0605 / (0.00008617333262 * T))

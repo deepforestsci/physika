@@ -1,0 +1,181 @@
+# Removal side of the lattice KMC: cluster desorption picks, free surface, segregation targets.
+# Twin of ClusterDesorptionProcess, System.get_free_surface_site_ids and
+# SegregationExchangeProcess in epitaxy_suite/lkmc.py.
+#
+# Parameters shared across this file, not repeated per function:
+#   occ:  ℝ[n] species code, X=0 Si=1 Ge=2 C=3 H=4 Cl=5
+#   nb:   ℝ[n, 16] neighbour ids, nearest four first, -1 outside the slab
+#   p:    the site asked about
+#   lay:  ℝ[n] layer of each site
+#   top:  ℝ[4*nx*ny] highest filled site of each xy column, or -1
+
+# Filled nearest neighbours of p, ignoring the first k sites of hit.
+def get_effective_immediate_neighbors(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, hit: ℝ[17], k: ℝ): ℝ:
+    c: ℝ = 0.0
+    for q: ℕ(4):
+        s = nb[p, q]
+        if s > -0.5:
+            if occ[s] > 0.5:
+                c = c + 1.0
+                for r: ℕ(k):
+                    if hit[r] == s:
+                        c = c - 1.0
+    return c
+
+# Sites a desorption event centred on p would remove. Writes their ids to hit and returns how
+# many, or 0 if the cluster cannot be assembled around p.
+#
+# H and Cl go first, by lowest id. Host atoms follow, least coordinated first and then lowest
+# id. Their coordination ignores the H and Cl already taken but not other hosts, and a host
+# still bonded to four neighbours never leaves.
+#
+#   need:  ℝ[6] atoms wanted per species code
+#   sli:   first site id that may be removed, the substrate below it is frozen
+#   hit:   ℝ[17] output, valid up to the returned count
+#   cand:  the m removable atoms of a wanted species, centre included; -1 once taken
+#   left:  atoms of each species still to take
+#   nt:    H and Cl wanted
+def get_process_indices(occ: ℝ[n], nb: ℝ[n, 16], p: ℝ, need: ℝ[6], sli: ℝ, hit: ℝ[17]): ℝ:
+    cand: ℝ[17] = zeros(17)
+    left: ℝ[6] = need * 1.0
+    nt: ℝ = need[4] + need[5]
+    want: ℝ = sum(need)
+    m: ℝ = 0.0
+    k: ℝ = 0.0
+    for q: ℕ(17):
+        s = p
+        if q * 1.0 < 15.5:
+            s = nb[p, q]
+        if s >= sli:
+            if need[occ[s]] > 0.5:
+                cand[m] = s
+                m = m + 1.0
+                left[occ[s]] = left[occ[s]] - 1.0
+    for q: ℕ(6):
+        if left[q] > 0.5:
+            want = 0.0
+        left[q] = need[q]
+    if occ[p] < 0.5:
+        want = 0.0
+    for r: ℕ(want):
+        best = 5.0e6
+        at = -1.0
+        for q: ℕ(m):
+            s = cand[q]
+            if s > -0.5:
+                if left[occ[s]] > 0.5:
+                    rank = s
+                    if r >= nt:
+                        b = get_effective_immediate_neighbors(occ, nb, s, hit, nt)
+                        rank = b * 1.0e6 + s
+                        if b > 3.5:
+                            rank = 5.0e6
+                    else:
+                        if occ[s] < 3.5:
+                            rank = 5.0e6
+                    if rank < best:
+                        best = rank
+                        at = q * 1.0
+        if at > -0.5:
+            hit[k] = cand[at]
+            left[occ[cand[at]]] = left[occ[cand[at]]] - 1.0
+            cand[at] = -1.0
+            k = k + 1.0
+    if k < sum(need):
+        k = 0.0
+    return k
+
+# Fills top with the highest filled site of each xy column. Ids rise with height, so the last
+# filled site seen in a column is its top.
+#
+#   col: ℝ[n] xy column of each site
+def get_free_surface_site_ids(occ: ℝ[n], col: ℝ[n], top: ℝ[c]): ℝ:
+    for q: ℕ(len(top)):
+        top[q] = -1.0
+    for q: ℕ(len(occ)):
+        if occ[q] > 0.5:
+            top[col[q]] = q
+    return 1.0
+
+# Position of layer l in the four-layer diamond100 stacking of an nz layer slab. The cycle is
+# anchored at the top layer, hence nz.
+def stack_phase(l: ℝ, nz: ℝ): ℝ:
+    k: ℝ = l - nz
+    for r: ℕ(nz):
+        if k < -0.5:
+            k = k + 4.0
+    return k
+
+# In-plane coordinates in half pitches, where the layer offsets are 0 or 1.
+#
+#   f: stacking phase of the layer
+def half_x(ix: ℝ, f: ℝ): ℝ:
+    return 2.0 * ix + abs(f - 1.5) - 0.5
+
+def half_y(jy: ℝ, f: ℝ): ℝ:
+    return 2.0 * jy + 0.5 * (1.0 + abs(f - 2.0) - abs(f - 1.0))
+
+# The free-surface host atom a buried H, Cl or vacancy at p swaps with, or -1 if there is none.
+# A target lies above p in id, and holds no H or Cl on its nearest neighbours other than p.
+# Si beats any other host, then the nearest wins, then the lowest id.
+#
+# In half pitches a layer step squared is 1/2, so squared distances are exact and ties need no
+# tolerance.
+#
+#   px, py: coordinates of p
+#   rows:   ny, or 0 when p already tops its column and there is nothing to search
+#   c4:     layer of the column within the four-layer repeat
+#   best:   squared distance, plus 1e5 for a target that is not Si
+def find_bare_surface_target(occ: ℝ[n], nb: ℝ[n, 16], lay: ℝ[n], p: ℝ, top: ℝ[c], nx: ℝ, ny: ℝ): ℝ:
+    nc: ℝ = nx * ny
+    nz: ℝ = len(occ) / nc
+    fp: ℝ = stack_phase(lay[p], nz)
+    px: ℝ = 0.0
+    py: ℝ = 0.0
+    rows: ℝ = ny
+    tgt: ℝ = -1.0
+    best: ℝ = 1.0e9
+    for q: ℕ(len(top)):
+        if top[q] == p:
+            rows = 0.0
+    for jy: ℕ(rows):
+        for ix: ℕ(nx):
+            if lay[p] * nc + jy * nx + ix == p:
+                px = half_x(ix, fp)
+                py = half_y(jy, fp)
+    for c4: ℕ(4):
+        f = stack_phase(c4, nz)
+        for jy: ℕ(rows):
+            for ix: ℕ(nx):
+                s = top[c4 * nc + jy * nx + ix]
+                ok = 0.0
+                if s > p:
+                    if occ[s] < 3.5:
+                        dx = half_x(ix, f) - px
+                        dx = abs(dx)
+                        dy = half_y(jy, f) - py
+                        dy = abs(dy)
+                        if dx > nx:
+                            dx = 2.0 * nx - dx
+                        if dy > ny:
+                            dy = 2.0 * ny - dy
+                        dl = lay[s] - lay[p]
+                        d = dx * dx + dy * dy + 0.5 * dl * dl
+                        if occ[s] > 1.5:
+                            d = d + 1.0e5
+                        if d < best:
+                            ok = 1.0
+                        if d == best:
+                            if s < tgt:
+                                ok = 1.0
+                if ok > 0.5:
+                    for r: ℕ(4):
+                        t = nb[s, r]
+                        if t > -0.5:
+                            if t != p:
+                                if occ[t] > 3.5:
+                                    ok = 0.0
+                if ok > 0.5:
+                    best = d
+                    tgt = s
+    return tgt + 0.0

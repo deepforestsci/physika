@@ -1,0 +1,59 @@
+# FIRE structure relaxation, Bitzek et al., Phys. Rev. Lett. 97, 170201 (2006).
+# Physika twin of ase.optimize.fire.FIRE with its default settings, the way dcmat_neb_utils.py
+# uses it. The caller supplies the forces, so any potential works, and so does a NEB band:
+#
+#   st: ℝ[3] = [0.1, 0.1, 0.0 - 1.0]
+#   v: ℝ[n, 3] = zeros(n, 3)
+#   for s: ℕ(steps):
+#       F = forces(r)
+#       if max_force(F) >= fmax:
+#           fire_step(r, v, F, st)
+#
+#   r, v, F: ℝ[n, 3] positions Å, velocities, forces eV/Å
+#   st:      ℝ[3] time step, mixing a, downhill steps in a row; -1 before the first step
+
+# Largest force on any atom, the quantity compared with fmax.
+def max_force(F: ℝ[n, 3]): ℝ:
+    m: ℝ = 0.0
+    for p: ℕ(len(F)):
+        f = sum(F[p] * F[p])
+        if f > m:
+            m = f
+    return sqrt(m)
+
+# One step. Updates r, v and st in place. Downhill (F.v > 0) the velocity is turned towards the
+# force, and after 5 such steps the time step grows; otherwise the atoms stop and it halves.
+# No step is longer than 0.2 Å, taken over all atoms together.
+def fire_step(r: ℝ[n, 3], v: ℝ[n, 3], F: ℝ[n, 3], st: ℝ[3]): ℝ:
+    v0 = v * 1.0
+    dt: ℝ = st[0] * 1.0
+    a: ℝ = st[1] * 1.0
+    k: ℝ = st[2] * 1.0
+    x: ℝ = 0.0
+    y: ℝ = 0.0
+    if sum(F * v0) > 0.0:
+        x = 1.0 - a
+        y = a * sqrt(sum(v0 * v0) / sum(F * F))
+        if k > 5.0:
+            a = a * 0.99
+            dt = dt * 1.1
+            if dt > 1.0:
+                dt = 1.0
+        k = k + 1.0
+    else:
+        if k > -0.5:
+            a = 0.1
+            dt = dt * 0.5
+        k = 0.0
+    u = x * v0 + (y + dt) * F
+    h: ℝ = dt * 1.0
+    d: ℝ = dt * sqrt(sum(u * u))
+    if d > 0.2:
+        h = dt * 0.2 / d
+    for p: ℕ(len(r)):
+        r[p] = r[p] + h * u[p]
+        v[p] = u[p]
+    st[0] = dt
+    st[1] = a
+    st[2] = k
+    return dt

@@ -1,0 +1,21 @@
+# 20 fs of molecular dynamics of a Si/Ge/C cell at 300 K with MACE forces.
+#
+#   CUDA_VISIBLE_DEVICES= physika aimd_demo.phyk
+
+from aimd import S2_down, S2_up, Q_chain, sy_deltas, kinetic, nhc_energy
+from mace import mace_energy
+from aimd_mace import maxwell_boltzmann, integrate_nhc, run_nhc_nvt_aimd
+
+r: ℝ[8, 3] = [[0.12, 0.12, 0.12], [0.15, 2.57, 2.57], [2.57, 0.15, 2.57], [2.57, 2.57, 0.15], [1.38, 1.38, 1.38], [1.39, 4.05, 4.05], [4.05, 1.39, 4.05], [4.05, 4.05, 1.39]]
+z: ℝ[8] = [32.0, 14.0, 14.0, 14.0, 6.0, 14.0, 14.0, 14.0]
+m: ℝ[8] = [72.63, 28.085, 28.085, 28.085, 12.011, 28.085, 28.085, 28.085]
+cell: ℝ[3, 3] = [[5.43, 0.0, 0.0], [0.0, 5.43, 0.0], [0.0, 0.0, 5.43]]
+pbc: ℝ[3] = [1.0, 1.0, 1.0]
+free: ℝ[8] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+ξ: ℝ[8, 3] ~ 𝒩(0.0, 1.0, 8, 3)
+p: ℝ[8, 3] = maxwell_boltzmann(ξ, m, free, 300.0)
+
+# Potential, kinetic and conserved energy (eV) of every step, then the final positions. All
+# steps are in aimd_demo.traj; look at it with: ase gui aimd_demo.traj
+run_nhc_nvt_aimd("aimd_demo", r, p, m, z, cell, pbc, free, 300.0, 1.0, 20.0, 3.0)
+r

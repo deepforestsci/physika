@@ -1,0 +1,224 @@
+# Ab initio molecular dynamics: isothermal integrator with Nosé-Hoover chains.
+#
+# Notation and equation numbers follow Shinohara, "Conserved quantities and ensemble measure
+# for Martyna-Tobias-Klein barostats with restricted cell degrees of freedom",
+# arXiv:2603.24061v1, Appendix A — the implementation note that ASE's
+# ase.md.nose_hoover_chain docstring points at. The usage example is at the bottom.
+#
+# Underlying theory: Martyna, Klein & Tuckerman, J. Chem. Phys. 97, 2635 (1992); Tuckerman,
+# Statistical Mechanics (OUP 2010). Suzuki-Yoshida composition: Yoshida, Phys. Lett. A 150,
+# 262 (1990).
+#
+# Units are ASE internal: Å, amu, eV, and the ASE time unit where 1 fs = 0.09822694788464063.
+# Momenta are amu·Å per ASE time unit, as in ase.Atoms.get_momenta.
+#
+# INDEXING. The note indexes the chain j = 1..M; the code indexes j = 0..M-1. So the note's
+# η_1, p_η1, Q_1, G_1 are this file's η[0], pη[0], Q[0], G at j = 0, and its η_M is η[M-1].
+# Comments name the note's index; code uses the shifted one.
+#
+# Symbols, as in the note, shared across this file:
+#   r:     ℝ[N,3] positions r_i
+#   p:     ℝ[N,3] momenta p_i
+#   m:     ℝ[N] masses m_i in amu
+#   nat:   particle count N, as ℝ. `N` itself is the ASCII alias for ℕ and cannot be a name.
+#   Nf:    physical degrees of freedom N_f = dN. ASE couples to dN, with no constraint count.
+#   M:     chain length
+#   η:     ℝ[M] thermostat coordinates η_j
+#   pη:    ℝ[M] thermostat momenta p_ηj
+#   Q:     ℝ[M] thermostat masses Q_j
+#   kT:    k_B T in eV
+#   τ:     characteristic thermostat time scale
+#   δ:     one Suzuki-Yoshida sub-step; δ2 and δ4 are δ/2 and δ/4
+#
+# Constants are inlined rather than kept as module globals: an import injects only the named
+# symbol, so a function reading a global raises NameError in the importing file. The values
+# are ase.units.kB = 8.617330337217213e-05 eV/K and the fourth-order Suzuki-Yoshida weights
+# x = 1/(2 - 2^(1/3)) = 1.3512071919596578 and -2^(1/3)/(2 - 2^(1/3)) = -1.7024143839193153.
+
+from fire import lj_energy
+
+# Sum of p_i^2 / m_i, the quantity the first thermostat link couples to. It is twice the
+# kinetic energy, and equals N_f kT at equipartition.
+def twoK(p: ℝ[z, 3], m: ℝ[z], nat: ℝ): ℝ:
+    return sum(for q: ℕ(nat) → sum(p[q] * p[q]) / m[q])
+
+# Kinetic part of the physical Hamiltonian H(r,p), Eq. (10).
+def kinetic(p: ℝ[z, 3], m: ℝ[z], nat: ℝ): ℝ:
+    return 0.5 * twoK(p, m, nat)
+
+# Instantaneous temperature, from N_f kT = sum_i p_i^2/m_i at equipartition. ASE's
+# NoseHooverChainNVT takes N_f = dN, so no centre-of-mass correction is applied here either.
+def temperature(p: ℝ[z, 3], m: ℝ[z], nat: ℝ, Nf: ℝ): ℝ:
+    return twoK(p, m, nat) / (Nf * 8.617330337217213e-05)
+
+# Thermostat masses, Eqs. (13a) and (13b): Q_1 = N_f kT τ², Q_j = kT τ² for j >= 2.
+def Q_chain(Nf: ℝ, kT: ℝ, τ: ℝ, M: ℝ): ℝ[c]:
+    Q: ℝ[c] = zeros(M)
+    for j: ℕ(M):
+        Q[j] = kT * τ * τ
+    Q[0] = Nf * kT * τ * τ
+    return Q
+
+# One link of the second-order kernel S_2^NHC, Eq. (A11): the paired quarter-step scalings by
+# the next link with a half-step kick by the driving force G_j between them,
+#
+#     p_ηj <- ( p_ηj e^{-δ4 p_ηj+1 / Q_j+1} + δ2 G_j ) e^{-δ4 p_ηj+1 / Q_j+1},
+#
+# with the driving forces of Eqs. (12a) and (12b),
+#
+#     G_1 = sum_i p_i^2/m_i - N_f kT,    G_j = p_ηj-1^2 / Q_j-1 - kT   (j >= 2).
+#
+# The last link j = M has no next link, matching the bare exp(δ2 G_M ∂/∂p_ηM) factors that sit
+# outside the product in (A11). Returns a new array, so gradients can flow through.
+#
+#   j:   chain index, 0-based
+#   K2:  sum_i p_i^2/m_i at the momenta this sub-step sees
+def S2_link(pη: ℝ[c], j: ℝ, K2: ℝ, Q: ℝ[c], kT: ℝ, Nf: ℝ, M: ℝ, δ2: ℝ, δ4: ℝ): ℝ[c]:
+    out: ℝ[c] = pη * 1.0
+    e4: ℝ = 1.0
+    if j < M - 1.0:
+        e4 = exp(-δ4 * pη[j + 1] / Q[j + 1])
+    G: ℝ = K2 - Nf * kT
+    if j > 0.0:
+        G = pη[j - 1] * pη[j - 1] / Q[j - 1] - kT
+    out[j] = (pη[j] * e4 + δ2 * G) * e4
+    return out
+
+# The descending half of S_2^NHC: the j = M term followed by the product over j = M-1 down to
+# 1, Eq. (A11) read right to left.
+def S2_down(pη0: ℝ[c], p: ℝ[z, 3], m: ℝ[z], Q: ℝ[c], kT: ℝ, Nf: ℝ, nat: ℝ, M: ℝ, δ2: ℝ, δ4: ℝ): ℝ[c]:
+    K2: ℝ = twoK(p, m, nat)
+    pη: ℝ[c] = pη0
+    for b: ℕ(M):
+        pη = S2_link(pη, M - 1.0 - b, K2, Q, kT, Nf, M, δ2, δ4)
+    return pη
+
+# The ascending half, j = 1 up to M. It runs after the momenta have been rescaled, so its
+# sum_i p_i^2/m_i is the rescaled one — which is what makes the kernel symmetric.
+def S2_up(pη0: ℝ[c], p: ℝ[z, 3], m: ℝ[z], Q: ℝ[c], kT: ℝ, Nf: ℝ, nat: ℝ, M: ℝ, δ2: ℝ, δ4: ℝ): ℝ[c]:
+    K2: ℝ = twoK(p, m, nat)
+    pη: ℝ[c] = pη0
+    for b: ℕ(M):
+        pη = S2_link(pη, b, K2, Q, kT, Nf, M, δ2, δ4)
+    return pη
+
+# The thermostat part of the conserved energy-like quantity H', Eq. (A3):
+#
+#     H' = H(r,p) + sum_j p_ηj^2 / (2 Q_j) + N_f kT η_1 + kT η_c,    η_c = sum_{j>=2} η_j.
+#
+# Adding the potential and kinetic energies gives H' itself, which is exactly conserved and is
+# the sharpest single check that the integrator is right.
+def nhc_energy(η: ℝ[c], pη: ℝ[c], Q: ℝ[c], kT: ℝ, Nf: ℝ, M: ℝ): ℝ:
+    chain: ℝ = sum(for j: ℕ(M) → 0.5 * pη[j] * pη[j] / Q[j])
+    return chain + Nf * kT * η[0] + kT * sum(η[1:])
+
+# The sub-step lengths δ_α of Eq. (A10), with the three weights x_α of the header (outer, middle,
+# outer), which sum to 1. With n sub-steps per half time step,
+#
+#     e^{iL_NHC Δt/2} = ( e^{iL_NHC Δt/(2n)} )^n,    δ_α := x_α Δt/(2n),
+#
+# so for a propagator of length delta = Δt/2 each sub-step is x_α delta / n and the n repeats
+# of the three weights compose to exactly delta. Precomputing them flattens what would
+# otherwise be a third level of nested loop in the caller.
+#
+# ndiv is explicit because ASE departs from this. ase.md.nose_hoover_chain divides by
+# len(FOURTH_ORDER_COEFFS), which is always 3, so its thermostat propagates for n·delta/3 and
+# agrees with (A10) only at n = 3. Measured over 400 steps of one system, ASE's divisor gives
+# mean temperatures of 270, 172, 147, 344 and 290 K for n = 1, 2, 3, 6, 9, while delta/n gives
+# 146.83 K for every one of them — which is what a pure integration refinement must do.
+#
+#   delta: the propagator length asked for, Δt/2
+#   L:     3n, the number of sub-steps
+#   ndiv:  n for Eq. (A10), or 3.0 to reproduce ASE bit for bit
+def sy_deltas(delta: ℝ, L: ℝ, ndiv: ℝ): ℝ[c]:
+    δs: ℝ[c] = zeros(L)
+    for b: ℕ(L / 3.0):
+        δs[3 * b] = 1.3512071919596578 * delta / ndiv
+        δs[3 * b + 1] = -1.7024143839193153 * delta / ndiv
+        δs[3 * b + 2] = 1.3512071919596578 * delta / ndiv
+    return δs
+
+# Random starting momenta without drift, ASE's MaxwellBoltzmannDistribution and Stationary.
+#
+#   ξ:    ℝ[n, 3] standard normal numbers
+#   free: ℝ[n] 1 for atoms that move, 0 for fixed ones
+def maxwell_boltzmann(ξ: ℝ[n, 3], m: ℝ[n], free: ℝ[n], T: ℝ): ℝ[n, 3]:
+    ξ = ξ.to(DEVICE)
+    p: ℝ[n, 3] = ξ * 1.0
+    for b: ℕ(len(m)):
+        p[b] = free[b] * sqrt(m[b] * 8.617330337217213e-05 * T) * ξ[b]
+    old = kinetic(p, m, len(m))
+    v = 0.0 * p[0]
+    for b: ℕ(len(m)):
+        v = v + p[b] / sum(m)
+    for b: ℕ(len(m)):
+        p[b] = p[b] - free[b] * m[b] * v
+    return p * sqrt(old / kinetic(p, m, len(m)))
+
+# Half a time step of the thermostat, Eq. (A11), in place on p, the chain momenta pη and
+# coordinates η: every sub-step scales all momenta by e^{-δ p_η1 / Q_1}, the friction of (A1b).
+def integrate_nhc(p: ℝ[n, 3], pη: ℝ[c], η: ℝ[c], m: ℝ[n], Q: ℝ[c], kT: ℝ, δs: ℝ[w]): ℝ:
+    n = len(m)
+    for a: ℕ(len(δs)):
+        δ = δs[a]
+        x = S2_down(pη, p, m, Q, kT, 3.0 * n, n, 3.0, δ / 2.0, δ / 4.0)
+        for b: ℕ(n):
+            p[b] = p[b] * exp(-δ * x[0] / Q[0])
+        y = S2_up(x, p, m, Q, kT, 3.0 * n, n, 3.0, δ / 2.0, δ / 4.0)
+        for j: ℕ(3):
+            η[j] = η[j] + δ * x[j] / Q[j]
+            pη[j] = y[j]
+    return 0.0
+
+# Usage example
+#
+# Molecular dynamics of Lennard-Jones atoms at temperature T, moving r and p in place. Any other
+# energy works the same way: with mace_energy of mace.phyk in place of lj_energy it is the
+# molecular dynamics of a real material. Chain length 3, 50 fs damping. Returns a row per step,
+# the start included: potential, kinetic and conserved energy in eV, and the temperature in K.
+#
+#   dt: time step, fs
+def run_md(r: ℝ[n, 3], p: ℝ[n, 3], m: ℝ[n], T: ℝ, dt: ℝ, steps: ℝ): ℝ[w, 4]:
+    n = len(m)
+    h = dt * 0.09822694788464063
+    kT = 8.617330337217213e-05 * T
+    Q = Q_chain(3.0 * n, kT, 50.0 * 0.09822694788464063, 3.0)
+    δs = sy_deltas(h / 2.0, 6.0, 2.0)
+    pη: ℝ[3] = zeros(3)
+    η: ℝ[3] = zeros(3)
+    log: ℝ[w, 4] = zeros(steps + 1, 4)
+    F = 0.0 * r
+    for s: ℕ(steps + 1):
+        if s > 0:
+            integrate_nhc(p, pη, η, m, Q, kT, δs)
+            for b: ℕ(n):
+                p[b] = p[b] + h / 2.0 * F[b]
+                r[b] = r[b] + h * p[b] / m[b]
+        x = detach_grad(r * 1.0)
+        e = lj_energy(x)
+        F = -detach(grad(e, x))
+        if s > 0:
+            for b: ℕ(n):
+                p[b] = p[b] + h / 2.0 * F[b]
+            integrate_nhc(p, pη, η, m, Q, kT, δs)
+        log[s, 0] = detach(e)
+        log[s, 1] = kinetic(p, m, n)
+        log[s, 2] = log[s, 0] + log[s, 1] + nhc_energy(η, pη, Q, kT, 3.0 * n, 3.0)
+        log[s, 3] = temperature(p, m, n, 3.0 * n)
+    return log
+
+# Four atoms as heavy as silicon in their best shape, a tetrahedron, with random speeds for 300 K.
+r: ℝ[4, 3] = [[0.0, 0.0, 0.9165], [0.6481, 0.0, 0.0], [-0.324, 0.5612, 0.0], [-0.324, -0.5612, 0.0]]
+m: ℝ[4] = [28.085, 28.085, 28.085, 28.085]
+free: ℝ[4] = [1.0, 1.0, 1.0, 1.0]
+physika.seed(1)
+ξ: ℝ[4, 3] ~ 𝒩(0.0, 1.0, 4, 3)
+p: ℝ[4, 3] = maxwell_boltzmann(ξ, m, free, 300.0)
+
+# 100 steps of 1 fs: the first and the last row, then how much the conserved energy varied, which
+# should be close to 0. The temperature swings widely for so few atoms; only its average over a
+# long run is 300 K.
+log: ℝ[101, 4] = run_md(r, p, m, 300.0, 1.0, 100.0)
+log[0]
+log[100]
+max(log[:, 2]) - min(log[:, 2])

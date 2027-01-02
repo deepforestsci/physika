@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Differentiable Lattice kMC</title>
+<script>
+MathJax = {
+  tex: { inlineMath: [['\\(', '\\)']], displayMath: [['$$', '$$']] },
+  options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre'] }
+};
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.min.js" id="MathJax-script" async></script>
+<style>
+:root{
+  --bg:#fbfaf8; --fg:#1c1b19; --muted:#5f5b54; --rule:#e2ded7;
+  --card:#ffffff; --accent:#8a5a2b; --code-bg:#f4f1ec; --ok:#2f6b3f; --bad:#9c3b2e;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#16151a; --fg:#eceae6; --muted:#a5a09a; --rule:#2e2c33;
+    --card:#1d1c22; --accent:#d8a26a; --code-bg:#24232a; --ok:#86c79a; --bad:#e08b7a;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#16151a; --fg:#eceae6; --muted:#a5a09a; --rule:#2e2c33;
+  --card:#1d1c22; --accent:#d8a26a; --code-bg:#24232a; --ok:#86c79a; --bad:#e08b7a;
+}
+*{box-sizing:border-box}
+body{margin:0; background:var(--bg); color:var(--fg);
+  font:16px/1.65 ui-serif, Georgia, "Times New Roman", serif; -webkit-font-smoothing:antialiased}
+.wrap{max-width:62rem; margin:0 auto; padding:3.5rem 16px 6rem}
+header{border-bottom:1px solid var(--rule); padding-bottom:1.5rem; margin-bottom:2.5rem}
+h1{font-size:clamp(1.8rem,4vw,2.6rem); line-height:1.15; margin:0 0 .4rem; letter-spacing:-.01em}
+.sub{color:var(--muted); font-size:1.02rem; margin:0}
+h2{font-size:1.35rem; margin:3rem 0 .9rem; padding-top:1.4rem; border-top:1px solid var(--rule)}
+h2:first-of-type{border-top:0; padding-top:0}
+h3{font-size:1.05rem; margin:1.8rem 0 .5rem; color:var(--accent)}
+p{margin:.8rem 0}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.88em}
+code{background:var(--code-bg); padding:.12em .36em; border-radius:4px}
+pre{background:var(--code-bg); padding:1rem 1.1rem; border-radius:8px; overflow-x:auto;
+  border:1px solid var(--rule); line-height:1.5}
+pre code{background:none; padding:0}
+table{border-collapse:collapse; width:100%; margin:1.1rem 0; font-size:.93rem}
+th,td{text-align:left; padding:.55rem .7rem; border-bottom:1px solid var(--rule); vertical-align:top}
+th{font-weight:600; color:var(--muted); font-size:.82rem; text-transform:uppercase; letter-spacing:.04em}
+.card{background:var(--card); border:1px solid var(--rule); border-left:3px solid var(--accent);
+  padding:1rem 1.2rem; border-radius:6px; margin:1.4rem 0}
+.card.ok{border-left-color:var(--ok)}
+.card.bad{border-left-color:var(--bad)}
+.card p:first-child{margin-top:0}
+.card p:last-child{margin-bottom:0}
+.lbl{font:600 .72rem/1 ui-sans-serif,system-ui,sans-serif; letter-spacing:.07em;
+  text-transform:uppercase; color:var(--muted); display:block; margin-bottom:.5rem}
+.mjx-container{overflow-x:auto; overflow-y:hidden; max-width:100%}
+ul,ol{padding-left:1.4rem} li{margin:.35rem 0}
+.small{font-size:.82rem; color:var(--muted)}
+.num{font-variant-numeric:tabular-nums}
+.fig{margin:1.6rem 0}
+.fig svg{max-width:100%; height:auto; display:block; margin:0 auto}
+.cap{color:var(--muted); font-size:.88rem; margin-top:.6rem; text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>Differentiable lattice kMC</h1>
+  <p class="sub">What <code>kmc.phyk</code> does and why it cannot be done with plain
+  autograd. The BKL engine is a port of <code>LatticeKMC.bkl_algorithm</code>; the gradients
+  follow Burger, Kofler, Heinrich &amp; Gerland, <em>Gradient estimators for parameter
+  inference in discrete stochastic kinetic models</em>, arXiv:2604.02121v2. Rates are constant
+  in this round — the engine knows nothing about what the processes do.</p>
+</header>
+
+<h2>1. The problem: a trajectory has no derivative</h2>
+
+<p>A kMC trajectory is a sequence of categorical draws. Differentiating the simulation output
+with respect to the rates by ordinary backpropagation asks for the derivative of
+<em>which process was chosen</em>, and that quantity is piecewise constant: a small change in
+the rates almost never changes the choice, and when it does, it jumps.</p>
+
+<p>Physika makes this unusually explicit. The selection is built from
+<code>abs</code>-based indicators, and those have exactly zero derivative:</p>
+
+$$[x>0] \;=\; \frac{|x|+x}{2|x|}, \qquad
+\frac{\mathrm d}{\mathrm dx}\frac{|x|+x}{2|x|} = 0 \quad\text{for all } x\neq 0 .$$
+
+<p>So \(\nabla_k I \equiv 0\) identically, and the same holds for anything built from the
+selections. This is checked rather than assumed — gate test 3.2 asserts
+<code>grad(sel, k)</code> and <code>grad(counts, k)</code> are exactly zero.</p>
+
+<div class="card">
+<span class="lbl">The consequence</span>
+<p>Pathwise autograd through a kMC trajectory returns <strong>nothing at all</strong>, not a
+poor gradient. An estimator is structurally required, not an optimisation. The language's
+behaviour and the paper's premise agree.</p>
+</div>
+
+<h2>2. The BKL step</h2>
+
+<p>Two uniforms per step. One picks the process in proportion to its rate, the other sets how
+long the system waited. With \(k_{\rm tot}=\sum_j k_j\),</p>
+
+$$p(I=i)=\frac{k_i}{k_{\rm tot}},
+\qquad I=\#\{\,j : C_j < u_1 k_{\rm tot}\,\},
+\qquad C_j=\sum_{b\le j}k_b ,$$
+
+$$\Delta t = -\frac{\ln u_2}{k_{\rm tot}} .$$
+
+<p>This is the textbook Gillespie SSA, and it lines up term for term with the reference:</p>
+
+<table>
+<tr><th>Paper</th><th><code>bkl_algorithm</code></th><th><code>kmc.phyk</code></th></tr>
+<tr><td>propensity \(a_i\)</td><td><code>kp[i]</code></td><td><code>k[i]</code></td></tr>
+<tr><td>\(a_{\rm tot}\)</td><td><code>np.sum(kp)</code></td><td><code>sum(k)</code></td></tr>
+<tr><td>inverse-transform sample</td><td><code>searchsorted(cumsum(kp), p1*kt)</code></td><td><code>bkl_index(cumsum(k), u1*ktot)</code></td></tr>
+<tr><td>\(\Delta t=-\ln u'/a_{\rm tot}\)</td><td><code>t - np.log(p2)/kt</code></td><td><code>bkl_dt(ktot, u2)</code></td></tr>
+</table>
+
+<h3>Without <code>cumsum</code> or <code>searchsorted</code></h3>
+
+<p>Physika has neither. Both are counting functions, so both come from the integer-exact step
+\([t\ge 0]=\tfrac12\bigl(|t+1|-|t|+1\bigr)\):</p>
+
+$$C_a=\sum_b k_b\,[\,b\le a\,],
+\qquad
+I=\sum_b \bigl[\,u_1k_{\rm tot}-C_b>0\,\bigr].$$
+
+<p>The cumulative sum contracts against a lower triangle, which is quadratic in the process
+count and irrelevant at these sizes. The index is a sum of indicators, which is
+<em>exactly</em> <code>np.searchsorted(cum, x, side="left")</code> — verified against the
+reference on replayed seeds, not merely on the formula.</p>
+
+<div class="card">
+<span class="lbl">No RNG in the language</span>
+<p>Physika has no random number generator, so the uniforms arrive as inputs. That is the right
+design independently: it is the paper's reparameterisation, it makes runs reproducible, and an
+Alternative Path estimator would <em>require</em> the primal and alternative paths to share the
+same \(u\).</p>
+</div>
+
+<h2>3. The Score Function estimator</h2>
+
+<p>The identity behind it moves the derivative off the sample and onto the distribution:</p>
+
+$$\nabla_\theta\langle f\rangle
+=\nabla_\theta\sum_i f(i)\,p(i)
+=\sum_i f(i)\,p(i)\,\nabla_\theta\log p(i)
+=\bigl\langle f\,\nabla_\theta\log p\bigr\rangle .$$
+
+<p>Nothing here differentiates \(f\). The estimator subtracts a baseline \(b\), which reduces
+variance without introducing bias because \(\langle\nabla\log p\rangle=0\):</p>
+
+$$\mathcal G_{\rm SF}= \bigl(f-b\bigr)\,\nabla_\theta\log p(I_{\le s}),
+\qquad
+\nabla_\theta\log p(I_{\le s})=\sum_{r\le s}\nabla_\theta\log p(I_r\mid I_{<r}).$$
+
+<p>Each step contributes two terms. The <strong>molecule score</strong> is the log-probability
+of the process that fired, and the <strong>time score</strong> is the log-density of the
+waiting time that was drawn:</p>
+
+$$\log p(I_r)=\log k_{I_r}-\log k_{\rm tot},
+\qquad
+\log p(\Delta t_r)=\log k_{\rm tot}-k_{\rm tot}\Delta t_r ,$$
+
+$$\nabla\log p(\Delta t_r)=\Bigl(\frac{1}{k_{\rm tot}}-\Delta t_r\Bigr)\nabla k_{\rm tot}.$$
+
+<p>With constant rates the two \(\log k_{\rm tot}\) terms cancel inside the sum, leaving a
+closed form worth knowing because it makes the implementation checkable by hand:</p>
+
+$$S=\sum_r\bigl(\log k_{I_r}-k_{\rm tot}\Delta t_r\bigr),
+\qquad
+\frac{\partial S}{\partial k_j}=\frac{N_j}{k_j}-\sum_r \Delta t_r ,$$
+
+<p>where \(N_j\) counts how often process \(j\) fired. For
+\(k=[1,2,\tfrac12,4,\tfrac52]\) over six steps with \(\sum\Delta t=1.05\), Physika returns
+<code class="num">[-0.05, -1.05, 0.95, -0.55, -0.25]</code>, which is
+\(N_j/k_j-1.05\) to the last digit.</p>
+
+<h3>Why \(\Delta t\) is an input, not a computed value</h3>
+
+<p>The time score differentiates \(\log p(\Delta t\mid N)\) holding the <em>sampled</em>
+\(\Delta t\) fixed. If \(\Delta t\) were computed inside the program as
+\(-\ln u_2/k_{\rm tot}\), it would carry its own dependence on \(k\) and the score would be
+wrong. Physika has no <code>detach</code>, so passing the sampled times in is what makes this
+correct — not merely convenient.</p>
+
+<h2>4. The surrogate, and why no <code>detach</code> is needed</h2>
+
+<p>Written directly, the estimate needs one backward pass per trajectory. Since \((f-b)\) is a
+constant with respect to \(k\), it can be pulled inside the gradient, giving the whole estimate
+from a single scalar:</p>
+
+$$\mathcal L=\frac1R\sum_{r=1}^{R}\bigl(f_r-b\bigr)S_r,
+\qquad
+\nabla_k\mathcal L=\mathcal G_{\rm SF}.$$
+
+<p>This step is the standard REINFORCE surrogate, and it normally depends on remembering to
+detach \((f-b)\). Here it is free. \(f\) is built from selections, which carry exactly zero
+gradient by §1, and from the supplied waiting times, which are inputs. So the product rule
+term \(S\,\nabla(f-b)\) vanishes identically and the surrogate is correct in a language that
+has no way to detach anything.</p>
+
+<div class="card ok">
+<span class="lbl">The load-bearing observation</span>
+<p>The property that makes plain autograd useless — a trajectory with no derivative — is the
+same property that makes the estimator expressible without <code>detach</code>.</p>
+</div>
+
+<h2>5. When the waiting times matter</h2>
+
+<p>The paper distinguishes observables evaluated after a fixed number of steps from
+observables evaluated at a fixed physical time. <code>score_step</code> exposes this as
+<code>use_time</code>.</p>
+
+<p>For a count after \(s\) steps the waiting times are irrelevant, so the molecule score alone
+is correct; adding the time score keeps the estimate unbiased but only adds variance. For an
+observable that depends on elapsed time, dropping it does something worse than add bias — the
+estimate <strong>collapses to zero</strong>. Elapsed time is independent of which processes
+were selected, so</p>
+
+$$\bigl\langle t\,\nabla\log p(I_{\le s})\bigr\rangle
+=\langle t\rangle\,\bigl\langle\nabla\log p(I_{\le s})\bigr\rangle = 0 ,$$
+
+<p>while the true gradient \(\partial_{k_j}\langle t_s\rangle=-s/k_{\rm tot}^2\) is not zero.
+This reproduces the paper's Figure 4 as a pass/fail test. Over eight steps the gate's target is
+\(-s/k_{\rm tot}^2=-0.08\) per component: with the time score it measures
+<code class="num">[-0.077, -0.076, -0.079, -0.077, -0.077]</code>, and without it
+<code class="num">[0.0002, 0.0007, -0.0018, 0.0001, -0.0005]</code> — 2.3% of the target,
+consistent with zero.</p>
+
+<h2>6. Why constant rates make the gate sharp</h2>
+
+<p>With rates that do not depend on the state, every target is closed-form, so the gate tests
+the <em>estimator</em> rather than a simulation. Counts are binomial and the elapsed time is a
+sum of exponentials:</p>
+
+$$\langle N_i(s)\rangle = s\,p_i,
+\qquad
+\frac{\partial \langle N_i\rangle}{\partial k_j}
+= s\Bigl(\frac{\delta_{ij}}{k_{\rm tot}}-\frac{k_i}{k_{\rm tot}^2}\Bigr),$$
+
+$$\langle t_s\rangle=\frac{s}{k_{\rm tot}},
+\qquad
+\frac{\partial \langle t_s\rangle}{\partial k_j}=-\frac{s}{k_{\rm tot}^2}.$$
+
+<p>Monte-Carlo estimates are compared against these within a Student-\(t\) interval of the
+batch mean. A fixed three-sigma band would not do: the standard error is itself estimated from
+a handful of batches, so a three-sigma band flakes on a perfectly unbiased estimator — which it
+did, before the test was corrected.</p>
+
+<h2>7. Two Physika bugs found while building this</h2>
+
+<div class="card bad">
+<span class="lbl">Bug A — loud</span>
+<p><code>grad(&lt;bare call&gt;, x)</code> is broken. Codegen emits
+<code>compute_grad(lambda _dtheta: &lt;body&gt;, theta)</code> where the body still closes over
+the <em>outer</em> <code>theta</code>, so it differentiates against a fresh leaf that nothing
+depends on. Mapped builtins raise <code>NameError: name 'log' is not defined</code>; user
+functions and <code>abs</code> raise <em>“One of the differentiated Tensors appears to not have
+been used in the graph”</em>. Always loud. Bind to a variable, or wrap in arithmetic.</p>
+</div>
+
+<div class="card bad">
+<span class="lbl">Bug B — silent</span>
+<p>A top-level untyped assignment silently drops a bare subtraction:</p>
+<pre><code>lp = log(ksel) - log(ktot)     →     lp = torch.log(ksel)
+                                     print((-torch.log(ktot)))</code></pre>
+<p><code>lp</code> holds <code>log(ksel)</code>, and the only symptom is a stray printed value.
+<code>+</code>, <code>*</code> and <code>/</code> are unaffected; a type annotation or
+parentheses fix it; inside a function body it does not occur. Checked
+<code>lattice.phyk</code> and <code>lattice_v2.phyk</code> — the only matching lines are inside
+<code>wrapfrac</code>, which is a function body, and <code>wrapfrac(0.7)</code> correctly
+returns \(-0.3\). No delivered code is affected.</p>
+</div>
+
+<h2>8. What this does not yet cover</h2>
+
+<ul>
+<li><strong>The process list is fixed here.</strong> The real engine rebuilds it every step as
+sites become available, so the categorical dimension changes along the trajectory. The paper
+names exactly this as open work — extending these estimators “beyond fixed reaction networks
+… in which reactions can appear or disappear over time”. Anything built on this should say so
+rather than imply the paper's validation carries over.</li>
+<li><strong>Variance grows with trajectory length.</strong> The SF estimator's variance scales
+linearly in the number of steps, which is its known limit and the reason the paper calls it
+“limited to relatively short Gillespie trajectories”.</li>
+<li><strong>Hopping does not advance time in the reference</strong> (<code>lkmc.py:1634</code>),
+so the reference's elapsed time is not the SSA time for the full process set. Deliberate there,
+but it must be decided explicitly when real processes arrive.</li>
+<li><strong>Only SF is implemented.</strong> GS-ST needs padding to a fixed process count and a
+straight-through trick that wants <code>detach</code>; AP additionally needs the category
+ordering to stay fixed along the trajectory, which a rebuilt process list violates.</li>
+</ul>
+
+<p class="small">Gate: <code>verify_kmc.py</code>. Engine exactness against
+<code>LatticeKMC.bkl_algorithm</code> on replayed seeds, zero-gradient assertions, and three
+Monte-Carlo checks against the closed forms above.</p>
+
+</div>
+</body>
+</html>
